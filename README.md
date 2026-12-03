@@ -5,6 +5,8 @@
 
 # Wave TV
 
+[![Buy me a coffee on Ko-fi](https://img.shields.io/badge/Ko--fi-Buy%20me%20a%20coffee-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/mrain1p)
+
 **An Android TV and Fire TV client for your own
 [SUB/WAVE](https://github.com/perminder-klair/subwave) station** — enjoy your
 personal station at home, or a public non-commercial station you have been
@@ -294,3 +296,8 @@ with it. There is no warranty of any kind.
 
 SUB/WAVE itself is a separate project under its own licence; nothing here
 grants you anything in respect of it.
+
+## Support
+
+Wave TV is free. If it's useful to you, you can
+[buy me a coffee on Ko-fi](https://ko-fi.com/mrain1p) ☕
