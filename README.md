@@ -44,9 +44,10 @@ without a certificate — the traffic never leaves the building. Point it at the
 SUB/WAVE server on your NAS or spare PC and it plays your own library, on your
 own television, over your own network.
 
-The app cannot fetch a file. It holds one Android permission, `INTERNET`, and
-has no download code, no storage access and no handoff to any external
-downloader — see [Permissions and privacy](#permissions-and-privacy). Once a
+The app cannot fetch media. The store copies hold one Android permission,
+`INTERNET`, with no storage access and no handoff to any external downloader;
+the only file the GitHub copy ever downloads is a Wave TV update from this
+repository's releases — see [Permissions and privacy](#permissions-and-privacy). Once a
 station is tuned, the player declines to navigate anywhere off that station's
 own host, so it cannot be steered to a third-party site from inside a loaded
 page.
@@ -172,12 +173,24 @@ top of the screen, so nothing there needs a Menu button either.
 
 ## Permissions and privacy
 
-**One permission, `INTERNET`.** That is the whole manifest. No storage, no
-microphone permission of its own — dictation is delegated to the system
-recogniser, which prompts on its own behalf — no location, no accounts.
+**Store copies: one permission, `INTERNET`.** No storage, no microphone
+permission of its own — dictation is delegated to the system recogniser, which
+prompts on its own behalf — no location, no accounts.
+
+**GitHub copy: `INTERNET` and `REQUEST_INSTALL_PACKAGES`.** The APK attached to
+this repository's releases is for televisions without a store, so it keeps
+itself current: every few hours, while the station list is showing, it asks
+GitHub's API for the latest release. When there is one, an **UPDATE** button
+appears at the top of the station list. Installing downloads the release's
+`WaveTV.apk`, refuses it unless it is Wave TV, newer, signed with the same key
+as the installed copy and matches GitHub's published SHA-256, then hands it to
+Android, which asks you to confirm. MENU › *Check for updates* checks on
+demand. The store builds (`build.ps1 -Store`, `build-aab.ps1`) leave the
+permission out, and without it the app never checks.
 
 No analytics, no telemetry, no crash reporting, no advertising. Nothing is
-transmitted anywhere except to the station selected. `allowBackup` is disabled,
+transmitted anywhere except to the station selected, and, from the GitHub copy
+only, the update check to GitHub. `allowBackup` is disabled,
 so the station list is never copied off the device by the platform, and
 uninstalling removes it.
 

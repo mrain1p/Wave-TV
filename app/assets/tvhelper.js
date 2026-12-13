@@ -418,6 +418,21 @@
     }, 300);
   };
 
+  /* Tell the shell the moment audio starts or stops, so the sleep timer, the
+     on-air lamp and keep-screen-on follow the stream itself rather than a
+     poll that may have looked too early. Media events don't bubble, so this
+     listens in the capture phase. */
+  var lastReported = null;
+  function reportPlayback() {
+    var now = window.__swtvTuned();
+    if (now === lastReported) return;
+    lastReported = now;
+    if (window.WaveTV && window.WaveTV.playback) window.WaveTV.playback(now);
+  }
+  ['playing', 'pause', 'ended', 'emptied'].forEach(function (type) {
+    document.addEventListener(type, reportPlayback, true);
+  });
+
   /* Is the stream actually playing? The shell owns a single <audio> element. */
   window.__swtvTuned = function () {
     var a = document.querySelector('audio');

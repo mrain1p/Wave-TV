@@ -92,6 +92,9 @@ public class MainActivity extends Activity {
     private android.widget.Button addChip;
     private android.widget.Button themeChip;
     private android.widget.Button npChip;
+    /** Shown only while a newer GitHub release is known; see UpdateFlow. */
+    private android.widget.Button updateChip;
+    private UpdateFlow updates;
     private TextView titleView, noteView, emptyView, footHint, footVersion;
     private View accentRule, hairRule, npRule, npCaptionRule, npFootRule, stripRule;
     private ThemeGlyph themeGlyph;
@@ -135,7 +138,8 @@ public class MainActivity extends Activity {
     /** When the keyboard was last raised, to ignore the blur its resize causes. */
     private long keyboardOpenedAt = 0;
     private static final long KEYBOARD_SETTLE_MS = 1500;
-    private long lastBackPress = 0;
+    /** BACK presses, kept per screen: one shared stamp made picker→player→picker ping-pong. */
+    private long lastBackInPlayer = 0, lastBackInPicker = 0;
     private boolean pageLoaded = false;
     /** Last known audio state, so the sleep timer arms on the edge — see syncPlaybackState. */
     private boolean audioLive = false;
@@ -204,7 +208,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        // The screen is held on only while sound is playing: see applyPlayback.
+        // Holding it for the whole session kept an idle picker, a paused
+        // stream, or one the sleep timer had just stopped lit all night.
         // Never let the framework open or close the keyboard on its own: the
         // ALWAYS_HIDDEN mode re-hides it whenever the window regains focus,
         // which is precisely what happens as the IME opens (it flickered shut).
@@ -215,6 +221,11 @@ public class MainActivity extends Activity {
         getWindow().setSoftInputMode(
                 android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED
                         | android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
+
+        updates = new UpdateFlow(this, prefs(), new UpdateFlow.Host() {
+            @Override public void updateStateChanged() { refreshUpdateChip(); }
+            @Override public boolean pickerShowing() { return stationsVisible(); }
+        });
 
         root = new FrameLayout(this);
         root.setBackgroundColor(Colors.BG);
@@ -227,6 +238,23 @@ public class MainActivity extends Activity {
         store = new StationStore(prefs());
         stations = store.load();
         showStations();
+        // Launched by the installer's status callback after the old activity
+        // had already gone (rare, but then this is where its answer arrives).
+        updates.onNewIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        updates.onNewIntent(intent);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        updates.onResume();
+        // A television left on the picker for days still hears of a new version.
+        if (stationsVisible()) updates.autoCheck();
     }
 
     /* ------------------------------------------------------------------ */
@@ -281,11 +309,28 @@ public class MainActivity extends Activity {
         web.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
-                loadFailed = false; // a fresh navigation gets a clean slate
+                // loadFailed is reset by loadStation, not here: an HTTP error
+                // (onReceivedHttpError) arrives with the response headers,
+                // before this fires for the error page's commit, and clearing
+                // it here took a 502 page for a working player.
+                //
+                // A form POST never passes shouldOverrideUrlLoading, so it is
+                // the one way a page could take the main frame off the station.
+                // Catch it at commit instead, before anything is injected.
+                if (currentUrl != null && url != null && !url.startsWith("about:")
+                        && !isStationHost(StationStore.hostOf(url))) {
+                    view.stopLoading();
+                    loadFailed = true;
+                    showLoadError("The station's page tried to send the player to another site, so it was stopped.");
+                }
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
+                if (currentUrl == null || (url != null && url.startsWith("about:"))) {
+                    pageLoaded = false; // the blank page left behind by removing the tuned station
+                    return;
+                }
                 pageLoaded = true;
                 if (loadFailed) {
                     // This is the server's error page, not the player. Don't
@@ -397,6 +442,20 @@ public class MainActivity extends Activity {
                 return blockOffStation(url);
             }
 
+            /**
+             * The WebView's renderer crashed or was killed for memory — common
+             * on 1 GB Fire TV sticks. Returning false here, the default, takes
+             * the whole app down with it. Instead: replace the WebView and go
+             * back to the picker, where picking the station again recovers.
+             */
+            @Override
+            public boolean onRenderProcessGone(WebView view,
+                                               android.webkit.RenderProcessGoneDetail detail) {
+                if (view != web) return true; // an old one, already replaced
+                ui.post(MainActivity.this::recoverFromRendererLoss);
+                return true;
+            }
+
             @Override
             public void onReceivedHttpAuthRequest(WebView view,
                                                   android.webkit.HttpAuthHandler handler,
@@ -434,7 +493,8 @@ public class MainActivity extends Activity {
             }
         });
 
-        root.addView(web, new FrameLayout.LayoutParams(
+        // Index 0: under the picker, also when rebuilt after a renderer loss.
+        root.addView(web, 0, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
     }
 
@@ -469,6 +529,10 @@ public class MainActivity extends Activity {
         header.addView(titleView, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        updateChip = buildChip("UPDATE", v -> updates.offerKnown());
+        updateChip.setVisibility(View.GONE);
+        header.addView(updateChip, headerChipLp());
+
         addChip = buildChip("+ ADD STATION", v -> showStationDialog(null));
         header.addView(addChip, headerChipLp());
 
@@ -493,6 +557,7 @@ public class MainActivity extends Activity {
         updateSleepChip();
         updateThemeChip();
         updateNpChip();
+        refreshUpdateChip();
 
         // Masthead separator as a newspaper double rule — a heavy line, a gap,
         // then a hairline. One 2dp band of full-saturation accent was heavier
@@ -1411,6 +1476,9 @@ public class MainActivity extends Activity {
                     NowPlaying np = readNowPlaying(base);
                     ui.post(() -> {
                         if (!stationsVisible()) return;
+                        // Switched station while this was in flight: don't
+                        // paint the old one's track under the new one's name.
+                        if (!stationUrl.equals(currentUrl)) return;
                         if (np != null) {
                             npMisses = 0;
                             npPollSucceeded();
@@ -1800,6 +1868,30 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** A discrete PLAY while playing, or PAUSE while stopped: nothing to do. */
+    private boolean keyAsksForCurrentState(int keyCode) {
+        if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY) return audioLive;
+        if (keyCode == KeyEvent.KEYCODE_MEDIA_PAUSE) return !audioLive;
+        return false;
+    }
+
+    private void recoverFromRendererLoss() {
+        if (gone() || web == null) return;
+        WebView dead = web;
+        web = null;
+        if (dead.getParent() instanceof ViewGroup) ((ViewGroup) dead.getParent()).removeView(dead);
+        dead.destroy();
+        ui.removeCallbacks(palettePoll);
+        currentUrl = null;
+        pageLoaded = false;
+        applyPlayback(false);
+        buildWebView();
+        showStations();
+        showNothingTuned();
+        Toast.makeText(this, "The player stopped unexpectedly. Pick the station to tune in again.",
+                Toast.LENGTH_LONG).show();
+    }
+
     /** Play/pause from the station list — tunes the highlighted station if idle. */
     private void togglePlayFromList() {
         if (currentUrl == null || !pageLoaded) {
@@ -1819,21 +1911,31 @@ public class MainActivity extends Activity {
      */
     private void syncPlaybackState() {
         if (!pageLoaded) return;
-        js("window.__swtvTuned ? __swtvTuned() : false", r -> {
-            boolean playing = r != null && r.contains("true");
-            setPlayGlyph(playing);
-            setOnAir(playing);
-            // Arm on the edge, not on every reading. The now-playing poll calls
-            // this every 7 seconds while the picker is on screen, and
-            // armSleepTimer() begins by cancelling the pending one — so sitting
-            // on the station list with a station playing reset the countdown
-            // before it could ever elapse, and the sleep timer never fired at
-            // all. Leaving the app on the picker is exactly what someone
-            // falling asleep to the radio does.
-            if (playing && !audioLive) armSleepTimer();
-            else if (!playing) cancelSleepTimer();
-            audioLive = playing;
-        });
+        js("window.__swtvTuned ? __swtvTuned() : false",
+                r -> applyPlayback(r != null && r.contains("true")));
+    }
+
+    /**
+     * The one place audio state lands: from a poll of the page (above) and
+     * from the page's own play/pause events (Bridge.playback), which is what
+     * catches a stream that started late — after a slow LAN buffer or the
+     * viewer's own press of the page's button — when no poll was due.
+     */
+    private void applyPlayback(boolean playing) {
+        setPlayGlyph(playing);
+        setOnAir(playing);
+        if (playing) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        // Arm on the edge, not on every reading. The now-playing poll calls
+        // this every 7 seconds while the picker is on screen, and
+        // armSleepTimer() begins by cancelling the pending one — so sitting
+        // on the station list with a station playing reset the countdown
+        // before it could ever elapse, and the sleep timer never fired at
+        // all. Leaving the app on the picker is exactly what someone
+        // falling asleep to the radio does.
+        if (playing && !audioLive) armSleepTimer();
+        else if (!playing) cancelSleepTimer();
+        audioLive = playing;
     }
 
     /* ------------------------------------------------------------------ */
@@ -1863,6 +1965,7 @@ public class MainActivity extends Activity {
         ui.post(nowPlayingPoll);
         probeStations();
         refreshPalette();
+        updates.autoCheck();
     }
 
     /**
@@ -2327,6 +2430,19 @@ public class MainActivity extends Activity {
 
     private void removeStation(Station st) {
         if (!stations.remove(st)) return; // already gone
+        if (st.url.equals(currentUrl)) {
+            // It was playing: with its row gone there'd be no way to stop it,
+            // and BACK would try to return to a station that no longer exists.
+            currentUrl = null;
+            pageLoaded = false;
+            ui.removeCallbacks(palettePoll);
+            if (web != null) {
+                web.stopLoading();
+                web.loadUrl("about:blank");
+            }
+            applyPlayback(false);
+            showNothingTuned();
+        }
         store.forgetAuth(st.url);
         unreachable.remove(st.url);
         store.save(stations);
@@ -2463,6 +2579,9 @@ public class MainActivity extends Activity {
                 case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
                 case KeyEvent.KEYCODE_MEDIA_PLAY:
                 case KeyEvent.KEYCODE_MEDIA_PAUSE:
+                    // PLAY and PAUSE (CEC remotes, voice assistants) say which
+                    // state they want; only PLAY_PAUSE is a toggle.
+                    if (keyAsksForCurrentState(keyCode)) return true;
                     togglePlayFromList(); // the tuned station keeps playing behind the list
                     return true;
                 default:
@@ -2484,6 +2603,8 @@ public class MainActivity extends Activity {
             case KeyEvent.KEYCODE_MEDIA_PAUSE:
                 if (editableFocused) {
                     startVoice();
+                } else if (keyAsksForCurrentState(keyCode)) {
+                    return true;
                 } else {
                     js("window.__swtvKey && __swtvKey('k')"); // page shortcut: toggle tune-in
                     ui.postDelayed(this::syncPlaybackState, 400);
@@ -2534,10 +2655,15 @@ public class MainActivity extends Activity {
                 return;
             }
             long now = System.currentTimeMillis();
-            if (now - lastBackPress < BACK_WINDOW_MS) {
+            if (now - lastBackInPicker < BACK_WINDOW_MS) {
+                // The second of a double BACK that began on the picker, whose
+                // first press brought the playing station forward: the viewer
+                // asked to exit, as the picker's legend promises.
+                finish();
+            } else if (now - lastBackInPlayer < BACK_WINDOW_MS) {
                 showStations(); // audio keeps playing while browsing the list
             } else {
-                lastBackPress = now;
+                lastBackInPlayer = now;
                 Toast.makeText(this, "Press BACK again for the station list", Toast.LENGTH_SHORT).show();
             }
         });
@@ -2546,20 +2672,22 @@ public class MainActivity extends Activity {
     private void handleBackFromStations() {
         long now = System.currentTimeMillis();
         if (currentUrl != null && pageLoaded) {
-            // A station is playing — BACK returns to it, double-BACK exits.
-            if (now - lastBackPress < BACK_WINDOW_MS) {
+            // A station is playing — BACK returns to it, double-BACK exits
+            // (the second press lands in the player; see handleBackFromPlayer).
+            if (now - lastBackInPicker < BACK_WINDOW_MS) {
                 finish();
             } else {
-                lastBackPress = now;
+                lastBackInPicker = now;
+                lastBackInPlayer = 0;
                 // Back to what is actually playing, which is what this branch
                 // is guarded on — no need to consult the remembered pointer.
                 openStation(indexOfUrl(currentUrl));
             }
         } else {
-            if (now - lastBackPress < BACK_WINDOW_MS) {
+            if (now - lastBackInPicker < BACK_WINDOW_MS) {
                 finish();
             } else {
-                lastBackPress = now;
+                lastBackInPicker = now;
                 Toast.makeText(this, "Press BACK again to exit", Toast.LENGTH_SHORT).show();
             }
         }
@@ -2595,19 +2723,20 @@ public class MainActivity extends Activity {
 
     /** MENU on the station list — the settings that aren't tied to a playing station. */
     private void showListMenu() {
-        String[] items = {
-                "Add a station",
-                "Sleep timer · " + sleepHours() + "h",
-                "Exit",
-        };
+        final ArrayList<String> items = new ArrayList<>();
+        items.add("Add a station");
+        items.add("Sleep timer · " + sleepHours() + "h");
+        // Only the GitHub build updates itself; a store's copy is the store's job.
+        if (updates.enabled()) items.add("Check for updates");
+        items.add("Exit");
         new AlertDialog.Builder(this)
                 .setTitle("Wave TV  ·  " + appVersion())
-                .setItems(items, (d, which) -> {
-                    switch (which) {
-                        case 0: showStationDialog(null); break;
-                        case 1: showSleepDialog(); break;
-                        case 2: finish(); break;
-                    }
+                .setItems(items.toArray(new String[0]), (d, which) -> {
+                    String choice = items.get(which);
+                    if (choice.equals("Add a station")) showStationDialog(null);
+                    else if (choice.equals("Check for updates")) updates.checkNow();
+                    else if (choice.equals("Exit")) finish();
+                    else showSleepDialog();
                 })
                 .show();
     }
@@ -2652,10 +2781,26 @@ public class MainActivity extends Activity {
         bg.setStroke(dp(focused ? 2 : 1),
                 focused ? palette.accent : Colors.withAlpha(palette.ink, 75));
         b.setTextColor(focused ? palette.ink : palette.muted);
+        // The update chip is news, not furniture: it keeps the accent at rest.
+        if (b == updateChip && !focused) {
+            bg.setStroke(dp(1), palette.accent);
+            b.setTextColor(palette.accent);
+        }
         // The drawn glyph has no text colour to inherit.
         if (b == themeChip && themeGlyph != null) {
             themeGlyph.tint(focused ? palette.ink : palette.muted);
         }
+    }
+
+    /** Show the UPDATE chip exactly while a newer version is known. */
+    private void refreshUpdateChip() {
+        if (updateChip == null || updates == null) return;
+        String v = updates.pendingVersion();
+        boolean show = v != null;
+        if (!show && updateChip.hasFocus()) addChip.requestFocus();
+        updateChip.setText(show ? "UPDATE " + v : "UPDATE");
+        updateChip.setVisibility(show ? View.VISIBLE : View.GONE);
+        styleChip(updateChip, updateChip.hasFocus());
     }
 
     /** Keep the masthead chip in step with the stored setting. */
@@ -2673,8 +2818,8 @@ public class MainActivity extends Activity {
         @Override
         public void run() {
             js("window.__swtvStop ? __swtvStop() : false", r -> {
-                setPlayGlyph(false);
-                setOnAir(false);
+                // also lets the screen sleep, which is the point of the timer
+                applyPlayback(false);
                 Toast.makeText(MainActivity.this,
                         "Sleep timer — stream stopped after " + sleepHours() + "h. Press play to resume.",
                         Toast.LENGTH_LONG).show();
@@ -2702,7 +2847,9 @@ public class MainActivity extends Activity {
                 .setTitle("Stop the stream after…")
                 .setSingleChoiceItems(labels, sleepHours() - 1, (d, which) -> {
                     prefs().edit().putInt(KEY_SLEEP_HOURS, which + 1).apply();
-                    armSleepTimer(); // the new length starts counting now
+                    // the new length starts counting now — if anything is playing;
+                    // otherwise it starts when playback does
+                    if (audioLive) armSleepTimer();
                     updateSleepChip();
                     d.dismiss();
                     Toast.makeText(this, "Sleep timer set to " + (which + 1) + "h",
@@ -2785,6 +2932,16 @@ public class MainActivity extends Activity {
          *                token arriving again is a transient re-focus and must
          *                leave an open keyboard alone.
          */
+        /**
+         * The page's audio element started or stopped (tvhelper.js listens
+         * for its play/pause/ended events). The worst a hostile page can do
+         * with this is light the on-air lamp or hold the screen on.
+         */
+        @JavascriptInterface
+        public void playback(final boolean playing) {
+            ui.post(() -> { if (web != null && currentUrl != null) applyPlayback(playing); });
+        }
+
         @JavascriptInterface
         public void editableFocused(final boolean focused, final int token) {
             editableFocused = focused;
@@ -2898,10 +3055,34 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onStop() {
+        super.onStop();
+        // Out of sight: the picker's now-playing poll and the palette sampler
+        // have nothing to draw on, and the palette one rescheduled itself
+        // forever. (Audio, if playing, carries on in the WebView.)
+        ui.removeCallbacks(nowPlayingPoll);
+        ui.removeCallbacks(palettePoll);
+    }
+
+    @Override
+    protected void onRestart() {
+        super.onRestart();
+        if (pageLoaded && currentUrl != null) {
+            ui.removeCallbacks(palettePoll);
+            ui.post(palettePoll);
+        }
+        if (stationsVisible()) {
+            ui.removeCallbacks(nowPlayingPoll);
+            ui.post(nowPlayingPoll);
+        }
+    }
+
+    @Override
     protected void onPause() {
         super.onPause();
-        // Flush web storage now so a station unlock (kept in the page's own
-        // localStorage) survives the app being killed rather than backgrounded.
+        // Flush cookies now so a station's session survives the app being
+        // killed rather than backgrounded. (A station unlock lives in the
+        // page's localStorage, which the WebView persists on its own.)
         try {
             android.webkit.CookieManager.getInstance().flush();
         } catch (Exception ignored) {}
@@ -2915,6 +3096,7 @@ public class MainActivity extends Activity {
         // every ui.post from the network threads all outlive this method, and
         // several of them reach for a WebView that is about to stop existing.
         ui.removeCallbacksAndMessages(null);
+        if (updates != null) updates.onDestroy();
         net.shutdownNow(); // in-flight polls have nothing left to report to
         cancelSleepTimer();
         if (onAirPulse != null) onAirPulse.cancel();
