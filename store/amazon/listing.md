@@ -47,8 +47,10 @@ THE PICKER
 Add the SUB/WAVE servers you listen to (a station's name is adopted
 automatically if you leave it blank); now-playing at a glance with cover art,
 track, artist, album, and the show or DJ on air; a level meter that moves only
-while sound is actually playing; Light, Dark, or Station theme, the last
-repainting the screen in the colours of whatever is on air.
+while sound is actually playing; Light, Dark, or Station theme in Settings, the
+last repainting the screen in the colours of whatever is on air. It opens
+straight into the last station (or waits, if you prefer), and after five quiet
+minutes dims to a slowly drifting clock so nothing burns into the screen.
 
 IN THE PLAYER
 
@@ -88,6 +90,7 @@ https://github.com/mrain1p/Wave-TV
 - Ships empty: no catalogue, no directory, no search, no included stations
 - Native station picker driven entirely by the Fire TV remote
 - Now-playing panel: cover art, track, artist, album, and the show or DJ on air
+- Opens into your last station; a dim drifting clock after five quiet minutes
 - Full D-pad navigation of your server's own player, with a visible focus ring
 - Song requests by remote, including voice dictation; sleep timer one to six hours
 - Works with private servers (members gate and basic auth) and LAN addresses
@@ -117,35 +120,35 @@ https://github.com/mrain1p/Wave-TV
 
 ## Release notes
 
-Wave TV 1.5.0
+Wave TV 1.6.0
 
-New artwork
-- Redrawn app icon and launcher tile, including an adaptive icon for launchers
-  that mask or animate it.
-- New Fire TV home-screen banner and new store graphics throughout.
-
-Listing
-- Rewritten to describe the app as what it is: a client for a SUB/WAVE radio
-  server you run yourself, or a public non-commercial station you have the
-  address of. It ships with no stations, no catalogue and no search.
-
-No functional changes: the picker, the player and the remote handling are
-unchanged from 1.4.1.
+- A redesigned station list, with a Settings page for the theme, the sleep
+  timer, what happens on launch, and the idle screen.
+- Opens straight into your last station (or waits, if you prefer).
+- After five quiet minutes the screen dims to a slowly drifting clock and the
+  song.
+- Play/pause on the Fire TV remote and "Alexa, pause" reach the stream even
+  with Wave TV in the background.
+- The keyboard now opens on Fire TV when you press Select on a text field.
+- Larger text throughout, and pop-ups that match the app.
+- The sleep timer always starts; BACK leaves the player reliably; many smaller
+  fixes.
 
 ## Testing instructions (for the review team)
 
-Enter this address at "+ Add station" — leave the name blank:
+Type this address into the address field on the first screen (press Select to
+open the keyboard), then select TUNE IN:
 
     [demo station address — see console]
 
 That is a SUB/WAVE station operated by this developer, provided so the app can
 be reviewed without setting a server up. The address itself is filled in on the
-submission form rather than published here. Press Select to tune in; audio
-plays and the D-pad navigates the player. Hold Select for the in-player menu.
+submission form rather than published here. The station plays and the D-pad
+navigates the player; Back twice returns to the station list. Hold Select for the in-player menu.
 No account or password is needed.
 
-(Enter the host exactly as above, with no path and no scheme prefix typed
-into the field - use the https:// button beside it.)
+(Type the host alone, with no path and no scheme: the first screen uses
+https:// for a public address by itself.)
 
 Three things this makes checkable, against the previous rejection:
 

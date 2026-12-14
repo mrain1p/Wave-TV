@@ -11,6 +11,13 @@
   if (window.__swtvInstalled) return;
   window.__swtvInstalled = true;
 
+  /* The shell hands this layer a key as it injects it, and ignores bridge
+     calls without it: window.WaveTV is visible to every frame on the page,
+     embedded third-party ones too, and only this script should be speaking
+     for the player. Taken off the window straight away. */
+  var BRIDGE_KEY = String(window.__swtvBridgeKey || '');
+  try { delete window.__swtvBridgeKey; } catch (e) { window.__swtvBridgeKey = undefined; }
+
   /* ---- focus ring ------------------------------------------------------ */
   var style = document.createElement('style');
   style.textContent =
@@ -212,7 +219,7 @@
 
   function notifyField(focused, token) {
     try {
-      if (window.WaveTV) window.WaveTV.editableFocused(!!focused, token);
+      if (window.WaveTV) window.WaveTV.editableFocused(BRIDGE_KEY, !!focused, token);
     } catch (e) {}
   }
 
@@ -427,7 +434,7 @@
     var now = window.__swtvTuned();
     if (now === lastReported) return;
     lastReported = now;
-    if (window.WaveTV && window.WaveTV.playback) window.WaveTV.playback(now);
+    if (window.WaveTV && window.WaveTV.playback) window.WaveTV.playback(BRIDGE_KEY, now);
   }
   ['playing', 'pause', 'ended', 'emptied'].forEach(function (type) {
     document.addEventListener(type, reportPlayback, true);
@@ -455,14 +462,34 @@
 
   /* BACK: close an open drawer/dialog via Escape (Radix listens on document).
      Returns true when something was open (i.e. BACK was consumed). */
+  /* BACK closes an open drawer first. Only one that is actually on screen
+     counts: a page can keep a dialog element mounted but hidden (a closed
+     notification panel, say), and treating its mere presence as "a drawer is
+     open" swallowed every BACK — the player could never be left. And if
+     Escape didn't close the one it was sent to, the next BACK goes through
+     rather than trying the same thing forever. */
+  function shown(el) {
+    if (!el || el.getAttribute('aria-hidden') === 'true') return false;
+    if (el.getAttribute('data-state') === 'closed') return false;
+    var r = el.getBoundingClientRect();
+    // Slid off-screen counts as closed: drawers often park out of view.
+    if (r.width < 2 || r.height < 2 || r.right <= 0 || r.bottom <= 0
+        || r.left >= window.innerWidth || r.top >= window.innerHeight) return false;
+    var cs = window.getComputedStyle(el);
+    return cs.visibility !== 'hidden' && cs.display !== 'none' && parseFloat(cs.opacity) > 0.05;
+  }
+  var escapedAt = null;
   window.__swtvBack = function () {
-    if (document.querySelector('[role="dialog"]')) {
-      var ev = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true });
-      try { ev.__swtvSynthetic = true; } catch (e) {}
-      (document.activeElement || document.body || document).dispatchEvent(ev);
-      return true;
-    }
-    return false;
+    var all = document.querySelectorAll('[role="dialog"],[role="alertdialog"]');
+    var open = null;
+    for (var i = all.length - 1; i >= 0; i--) { if (shown(all[i])) { open = all[i]; break; } }
+    if (!open || open === escapedAt) { escapedAt = null; return false; }
+    escapedAt = open;
+    var ev = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true });
+    try { ev.__swtvSynthetic = true; } catch (e) {}
+    (document.activeElement || document.body || document).dispatchEvent(ev);
+    setTimeout(function () { if (!shown(open)) escapedAt = null; }, 500);
+    return true;
   };
 
   /* Open the request drawer (page shortcut 'r') and focus its textarea. */

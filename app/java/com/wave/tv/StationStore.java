@@ -134,8 +134,23 @@ class StationStore {
         if (host == null) return false;
         String station = hostOf(stationUrl);
         if (station == null) return false;
-        return withoutWww(station)
-                .equals(withoutWww(host.split(":", 2)[0].toLowerCase(Locale.US)));
+        return withoutWww(bare(station)).equals(withoutWww(bare(host.toLowerCase(Locale.US))));
+    }
+
+    /**
+     * A host with any port taken off, and an IPv6 literal's brackets with it.
+     * Splitting at the first colon turned "[fd00::5]" into "[fd00", so an IPv6
+     * station matched nothing — not even itself — and every load of it was
+     * stopped as a jump to another site.
+     */
+    private static String bare(String host) {
+        if (host.startsWith("[")) {
+            int end = host.indexOf(']');
+            return end > 0 ? host.substring(1, end) : host.substring(1);
+        }
+        // Two or more colons and no brackets: an IPv6 address on its own.
+        if (host.indexOf(':') != host.lastIndexOf(':')) return host;
+        return host.split(":", 2)[0];
     }
 
     /**
@@ -174,5 +189,33 @@ class StationStore {
         }
         if (hostOf("http://" + host) == null) return "That doesn't look like an address";
         return null;
+    }
+
+    /**
+     * Whether a typed address is on the home network: a private or link-local
+     * IPv4 address, localhost, an IPv6 literal, a ".local"/".lan"/".home"
+     * name, or a bare single-label host name. Those rarely have a certificate,
+     * so the first-run screen gives them http:// when no scheme was typed and
+     * everything else https://.
+     */
+    static boolean looksLocal(String typed) {
+        String h = hostOf("http://" + typed.replaceFirst("(?i)^https?://", ""));
+        if (h == null) return false;
+        if (h.startsWith("[") || h.indexOf(':') >= 0) return true;
+        if (h.equals("localhost") || h.endsWith(".local") || h.endsWith(".lan")
+                || h.endsWith(".home") || h.endsWith(".internal") || h.indexOf('.') < 0) {
+            return true;
+        }
+        String[] q = h.split("\\.");
+        if (q.length != 4) return false;
+        int[] n = new int[4];
+        for (int i = 0; i < 4; i++) {
+            try { n[i] = Integer.parseInt(q[i]); } catch (NumberFormatException e) { return false; }
+        }
+        return n[0] == 10 || n[0] == 127
+                || (n[0] == 192 && n[1] == 168)
+                || (n[0] == 172 && n[1] >= 16 && n[1] <= 31)
+                || (n[0] == 169 && n[1] == 254)
+                || (n[0] == 100 && n[1] >= 64 && n[1] <= 127); // CGNAT, e.g. Tailscale
     }
 }

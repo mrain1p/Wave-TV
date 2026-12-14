@@ -1,7 +1,6 @@
 package com.wave.tv;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.PendingIntent;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
@@ -24,7 +23,7 @@ import java.io.OutputStream;
  *
  * Nothing interrupts. A check that finds a newer version raises an UPDATE chip
  * in the picker's masthead and says so once in a toast; the viewer installs
- * when they choose to, from that chip or from MENU › Check for updates. The
+ * when they choose to, from that chip or from Settings › Updates. The
  * install itself always ends at Android's own confirmation screen — an app
  * can't replace itself without the viewer pressing Install there.
  *
@@ -40,6 +39,8 @@ final class UpdateFlow {
         void updateStateChanged();
         /** Whether the picker is on screen, so a toast about it makes sense. */
         boolean pickerShowing();
+        /** The colours the app is wearing right now, for the pop-ups. */
+        Palette palette();
     }
 
     static final String ACTION_INSTALL_STATUS = "com.wave.tv.UPDATE_INSTALL_STATUS";
@@ -48,6 +49,20 @@ final class UpdateFlow {
     private static final String KEY_RETRY_AT = "updRetryAt";
     private static final String KEY_FOUND = "updFound";
     private static final String KEY_ANNOUNCED = "updAnnounced";
+    /**
+     * A random value put into the installer's callback intent, and kept here.
+     *
+     * MainActivity is exported — it is the launcher — so any app on the
+     * television can send it an intent with this action. Without a check, one
+     * carrying STATUS_PENDING_USER_ACTION and an EXTRA_INTENT of its choosing
+     * would have Wave TV start that activity under its own name: an install
+     * of some other APK, say, riding the "install unknown apps" permission the
+     * viewer granted Wave TV for its own updates. Extras inside our
+     * PendingIntent can't be forged by anyone else, so only the installer's
+     * genuine answer carries the matching value.
+     */
+    private static final String KEY_NONCE = "updNonce";
+    private static final String EXTRA_NONCE = "com.wave.tv.extra.UPDATE_NONCE";
     /** Releases are infrequent; four checks a day is plenty and far inside GitHub's limits. */
     private static final long CHECK_EVERY_MS = 6L * 60 * 60 * 1000;
     /** Offline or GitHub unreachable: try again in a while, not on every return to the picker. */
@@ -64,7 +79,7 @@ final class UpdateFlow {
     private Updates.Release known;
     /** Waiting on the viewer to allow installs in Settings, then carry on. */
     private Updates.Release resumeAfterSettings;
-    private AlertDialog dialog;
+    private Sheet dialog;
     private volatile boolean busy, cancelled;
 
     UpdateFlow(Activity a, SharedPreferences prefs, Host host) {
@@ -83,6 +98,11 @@ final class UpdateFlow {
         if (!enabled()) return null;
         String f = prefs.getString(KEY_FOUND, "");
         return !f.isEmpty() && Updates.compare(f, installedVersion()) > 0 ? f : null;
+    }
+
+    /** When GitHub last answered a check, or 0 if it never has. */
+    long lastChecked() {
+        return prefs.getLong(KEY_LAST_CHECK, 0);
     }
 
     String installedVersion() {
@@ -132,7 +152,7 @@ final class UpdateFlow {
                         && host.pickerShowing() && !gone()) {
                     prefs.edit().putString(KEY_ANNOUNCED, r.version).apply();
                     Toast.makeText(a, "Wave TV " + r.version
-                            + " is available — select UPDATE at the top of the screen",
+                            + " is ready — select UPDATE READY at the top of the screen",
                             Toast.LENGTH_LONG).show();
                 }
             });
@@ -140,17 +160,15 @@ final class UpdateFlow {
     }
 
     /* ------------------------------------------------------------------ */
-    /* Asked for: the chip, or MENU › Check for updates                    */
+    /* Asked for: the chip, or Settings › Updates › Check now              */
     /* ------------------------------------------------------------------ */
 
     /** Look now, and say what was found either way. */
     void checkNow() {
         if (!enabled() || busy) return;
-        show(new AlertDialog.Builder(a)
-                .setTitle("Checking for updates…")
-                .setMessage("Asking GitHub for the latest Wave TV.")
-                .setNegativeButton("Cancel", (d, w) -> cancelled = true)
-                .create());
+        show(sheet().kicker("UPDATES").title("Checking for updates…")
+                .text("Asking GitHub for the latest Wave TV.")
+                .button("Cancel", Sheet.PLAIN, () -> cancelled = true));
         cancelled = false;
         background(() -> {
             Updates.Release r = null;
@@ -175,7 +193,7 @@ final class UpdateFlow {
                 if (said != null) {
                     message("Couldn't check", said);
                 } else if (found == null) {
-                    message("You're up to date", "Wave TV v" + installedVersion()
+                    message("You're up to date", "Wave TV " + installedVersion()
                             + " is the latest version.");
                 } else {
                     offer(found);
@@ -191,20 +209,24 @@ final class UpdateFlow {
     }
 
     private void offer(final Updates.Release r) {
-        String notes = r.notes == null ? "" : r.notes;
-        if (notes.length() > NOTES_MAX_CHARS) {
-            int cut = notes.lastIndexOf('\n', NOTES_MAX_CHARS);
-            notes = notes.substring(0, cut > 200 ? cut : NOTES_MAX_CHARS).trim() + "\n…";
-        }
         String size = r.size > 0 ? "  ·  " + Math.max(1, Math.round(r.size / 1024.0)) + " KB" : "";
-        show(new AlertDialog.Builder(a)
-                .setTitle("Wave TV " + r.version + " is available")
-                .setMessage("You have v" + installedVersion() + size
-                        + (notes.isEmpty() ? "" : "\n\n" + notes)
-                        + "\n\nYour stations and settings are kept.")
-                .setPositiveButton("Install", (d, w) -> install(r))
-                .setNegativeButton("Later", null)
-                .create());
+        Sheet s = sheet().kicker("UPDATE READY").title("Wave TV " + r.version)
+                .text("You have " + installedVersion() + size
+                        + "  ·  your stations and settings stay as they are");
+        if (!r.highlights.isEmpty()) {
+            // A release that wrote a "What's new" for viewers gets only that.
+            s.caption("WHAT'S NEW").bullets(r.highlights);
+        } else {
+            String notes = r.notes == null ? "" : r.notes;
+            if (notes.length() > NOTES_MAX_CHARS) {
+                int cut = notes.lastIndexOf('\n', NOTES_MAX_CHARS);
+                notes = notes.substring(0, cut > 200 ? cut : NOTES_MAX_CHARS).trim() + "\n…";
+            }
+            if (!notes.isEmpty()) s.caption("RELEASE NOTES").text(notes);
+        }
+        show(s.width(640)
+                .button("Install now", Sheet.PRIMARY, () -> install(r)).focus()
+                .button("Later", Sheet.PLAIN, null));
     }
 
     /* ------------------------------------------------------------------ */
@@ -216,12 +238,11 @@ final class UpdateFlow {
         // Android 8+ asks once whether this app may install apps. Ask before
         // downloading, so the viewer isn't sent to Settings halfway through.
         if (Build.VERSION.SDK_INT >= 26 && !a.getPackageManager().canRequestPackageInstalls()) {
-            show(new AlertDialog.Builder(a)
-                    .setTitle("One-time permission")
-                    .setMessage("To update itself, Wave TV needs your permission to install apps.\n\n"
-                            + "On the next screen, turn on “Allow from this source” for Wave TV, "
+            show(sheet().kicker("ONE-TIME PERMISSION")
+                    .title("Let Wave TV install its update")
+                    .text("On the next screen, turn on “Allow from this source” for Wave TV, "
                             + "then press BACK. The update carries on from there.")
-                    .setPositiveButton("Open settings", (d, w) -> {
+                    .button("Open settings", Sheet.PRIMARY, () -> {
                         resumeAfterSettings = r;
                         try {
                             a.startActivity(new Intent(
@@ -233,8 +254,7 @@ final class UpdateFlow {
                             download(r);
                         }
                     })
-                    .setNegativeButton("Not now", null)
-                    .create());
+                    .button("Not now", Sheet.PLAIN, null));
             return;
         }
         download(r);
@@ -247,7 +267,7 @@ final class UpdateFlow {
         resumeAfterSettings = null;
         if (Build.VERSION.SDK_INT >= 26 && !a.getPackageManager().canRequestPackageInstalls()) {
             message("Update not installed", "Wave TV wasn't allowed to install apps, so the update "
-                    + "wasn't downloaded. Select UPDATE to try again.");
+                    + "wasn't downloaded. Select UPDATE READY to try again.");
             return;
         }
         download(r);
@@ -257,12 +277,11 @@ final class UpdateFlow {
         if (busy) return;
         busy = true;
         cancelled = false;
-        final AlertDialog progress = new AlertDialog.Builder(a)
-                .setTitle("Updating to " + r.version)
-                .setMessage("Downloading…")
-                .setNegativeButton("Cancel", (d, w) -> cancelled = true)
-                .setCancelable(false)
-                .create();
+        final Sheet progress = sheet().kicker("UPDATING").title("Wave TV " + r.version)
+                .text("Downloading…")
+                .button("Cancel", Sheet.PLAIN, () -> cancelled = true)
+                .cancelable(false);
+        final android.widget.TextView status = progress.lastText();
         show(progress);
         background(() -> {
             File apk = null;
@@ -272,16 +291,16 @@ final class UpdateFlow {
                     @Override public void onProgress(int pct) {
                         ui.post(() -> {
                             if (progress.isShowing()) {
-                                progress.setMessage(pct < 0 ? "Downloading…" : "Downloading…  " + pct + "%");
+                                status.setText(pct < 0 ? "Downloading…" : "Downloading…  " + pct + "%");
                             }
                         });
                     }
                     @Override public boolean cancelled() { return cancelled; }
                 });
-                ui.post(() -> { if (progress.isShowing()) progress.setMessage("Checking the download…"); });
+                ui.post(() -> { if (progress.isShowing()) status.setText("Checking the download…"); });
                 problem = Updates.verify(a, apk, r);
                 if (problem == null) {
-                    ui.post(() -> { if (progress.isShowing()) progress.setMessage("Opening the installer…"); });
+                    ui.post(() -> { if (progress.isShowing()) status.setText("Opening the installer…"); });
                     commit(apk);
                 }
             } catch (InterruptedException e) {
@@ -299,12 +318,9 @@ final class UpdateFlow {
                 if (gone()) return;
                 if (progress.isShowing() && (said != null || cancelled)) progress.dismiss();
                 if (said != null) {
-                    show(new AlertDialog.Builder(a)
-                            .setTitle("Update not installed")
-                            .setMessage(said)
-                            .setPositiveButton("Try again", (d, w) -> download(r))
-                            .setNegativeButton("Close", null)
-                            .create());
+                    show(sheet().kicker("UPDATE").title("Update not installed").text(said)
+                            .button("Try again", Sheet.PRIMARY, () -> download(r))
+                            .button("Close", Sheet.PLAIN, null));
                 }
             });
         });
@@ -327,7 +343,13 @@ final class UpdateFlow {
                 while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
                 s.fsync(out);
             }
-            Intent back = new Intent(a, MainActivity.class).setAction(ACTION_INSTALL_STATUS);
+            byte[] raw = new byte[16];
+            new java.security.SecureRandom().nextBytes(raw);
+            String nonce = android.util.Base64.encodeToString(raw,
+                    android.util.Base64.NO_WRAP | android.util.Base64.URL_SAFE);
+            prefs.edit().putString(KEY_NONCE, nonce).commit();
+            Intent back = new Intent(a, MainActivity.class).setAction(ACTION_INSTALL_STATUS)
+                    .putExtra(EXTRA_NONCE, nonce);
             // The installer writes its status into this intent, so it must be
             // mutable on Android 12+ (and explicit, which it is, on 14+).
             int flags = PendingIntent.FLAG_UPDATE_CURRENT
@@ -345,10 +367,20 @@ final class UpdateFlow {
     /** The installer reporting back. Returns true when the intent was its. */
     boolean onNewIntent(Intent intent) {
         if (intent == null || !ACTION_INSTALL_STATUS.equals(intent.getAction())) return false;
+        // Relaunched from Recents, Android replays the intent the activity was
+        // last started with: an old answer, not a new one.
+        if ((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return true;
+        String expected = prefs.getString(KEY_NONCE, null);
+        String got = intent.getStringExtra(EXTRA_NONCE);
+        if (expected == null || !expected.equals(got)) return true; // not the installer's
         int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
         if (dialog != null && dialog.isShowing()) dialog.dismiss();
+        if (status != PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            prefs.edit().remove(KEY_NONCE).apply(); // a final answer: none may follow it
+        }
         switch (status) {
             case PackageInstaller.STATUS_PENDING_USER_ACTION:
+                // More answers follow this one, so the value stays for them.
                 Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
                 if (confirm != null) {
                     try {
@@ -377,11 +409,15 @@ final class UpdateFlow {
     /* ------------------------------------------------------------------ */
 
     private void message(String title, String body) {
-        show(new AlertDialog.Builder(a).setTitle(title).setMessage(body)
-                .setPositiveButton("OK", null).create());
+        show(sheet().kicker("UPDATES").title(title).text(body)
+                .button("OK", Sheet.PRIMARY, null));
     }
 
-    private void show(AlertDialog d) {
+    private Sheet sheet() {
+        return new Sheet(a, host.palette());
+    }
+
+    private void show(Sheet d) {
         if (gone()) return;
         if (dialog != null && dialog.isShowing()) dialog.dismiss();
         dialog = d;

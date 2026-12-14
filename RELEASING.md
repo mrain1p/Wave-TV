@@ -132,8 +132,12 @@ loads.
   - attach exactly one non-store `.apk`, named `WaveTV.apk`; a file with
     "store" in its name is ignored;
   - don't mark it pre-release or leave it a draft unless you want TVs to skip it;
-  - the release notes become the update dialog's text on the television, up
-    to the "Verifying this build" heading; keep the first lines plain.
+  - start the release notes with a `## What's new` heading and up to six
+    short bullets written for someone on a sofa ("Pressing BACK leaves the
+    player again on Fire TV"), not for a developer. The update offer on the
+    television shows only those bullets. A release without that heading
+    falls back to showing its notes as plain text, up to the "Verifying this
+    build" heading.
   GitHub records each asset's SHA-256 itself, and the app checks the download
   against it. The README points at the stores and at `## Building`; it no longer
   walks a reader through installing an APK by hand.

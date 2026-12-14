@@ -36,14 +36,17 @@ THE PICKER
 • Add the SUB/WAVE servers you listen to; a station's name is adopted automatically if you leave it blank
 • Now-playing at a glance: cover art, track, artist, album, and the show or DJ on air
 • A level meter that moves only while sound is actually playing, so you can see a stalled stream
-• Light, Dark, or Station theme — the last repaints the screen in the colours of whatever is on air
-• A green lamp marks each station that is answering
+• Light, Dark, or Station theme in Settings — the last repaints the screen in the colours of whatever is on air
+• Each station shows its state: the song that is on, or that it isn't answering
+• Opens straight into the last station, as a radio does — or waits for you, your choice
+• After five quiet minutes the screen dims to a slowly drifting clock and the song, so nothing burns in
 
 IN THE PLAYER
 • Full D-pad navigation across the station's real controls, with a visible focus ring — decorative targets are skipped, so focus only lands where OK does something
 • Song requests from the remote, including voice dictation via the TV's own keyboard
 • Sleep timer, one to six hours
 • Hold OK for the menu — nothing requires a Menu button, because not every remote has one
+• Play/pause, and "stop" or "pause" by voice, reach the stream from the TV's own controls even when Wave TV is in the background
 
 PRIVATE SERVERS AND PRIVACY
 • Works with private stations: both the members-only gate and HTTP basic auth
@@ -90,14 +93,15 @@ https://github.com/mrain1p/Wave-TV
 
 ## App access → "All or some functionality is restricted" → instructions
 
-Enter this address at "+ Add station" — leave the name blank:
+Type this address into the address field on the first screen (press OK to open
+the keyboard), then select TUNE IN:
 
     [demo station address — see console]
 
 That is a SUB/WAVE station operated by this developer, provided so the app can
 be reviewed without setting a server up. The address itself is filled in on the
-submission form rather than published here. Press OK to tune in; audio plays and
-the D-pad navigates the player. Hold OK for the in-player menu (sleep timer,
+submission form rather than published here. The station plays and the D-pad
+navigates the player; BACK twice returns to the station list. Hold OK for the in-player menu (sleep timer,
 switch station, reload, exit). No account or password is required.
 
 Enter the host exactly as above, with no path - use the https:// button
@@ -121,15 +125,11 @@ Worth knowing while reviewing:
 
 ## Release notes ("What's new", max 500 chars)
 
-New artwork throughout: a redrawn app icon and TV banner, plus an adaptive
-launcher icon for Android 8 and later.
-
-The store listing now describes the app as what it is — a client for a
-SUB/WAVE radio server you run yourself, or a public non-commercial station you
-have the address of. It ships with no stations and no catalogue.
-
-No functional changes: the picker, the player and the remote handling are
-unchanged from 1.4.1.
+A redesigned station list with a Settings page, larger text, and pop-ups that
+match the app. Opens straight into your last station. A dim clock after five
+quiet minutes. The TV's own play/pause and voice controls now reach the stream.
+The sleep timer always starts, and the keyboard opens on Fire TV. BACK leaves
+the player reliably. Many smaller fixes.
 
 ## Data safety questionnaire
 

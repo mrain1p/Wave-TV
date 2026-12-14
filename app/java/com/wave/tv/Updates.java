@@ -74,6 +74,8 @@ final class Updates {
         String sumUrl;    // a WaveTV.apk.sha256 asset, when the release carries one
         long size;        // bytes, 0 when GitHub didn't say
         String notes;     // every skipped version's notes, newest first, as plain text
+        /** The viewer-facing lines from each release's "What's new" section, newest first. */
+        final java.util.List<String> highlights = new java.util.ArrayList<>();
     }
 
     /**
@@ -120,7 +122,11 @@ final class Updates {
                     }
                     if (r.apkUrl == null) return null; // a release with nothing to install
                 }
-                String body = plain(rel.optString("body", ""));
+                String raw = rel.optString("body", "");
+                for (String h : highlights(raw)) {
+                    if (r.highlights.size() < HIGHLIGHTS_MAX) r.highlights.add(h);
+                }
+                String body = plain(raw);
                 if (!body.isEmpty() && notes.length() < 4000) {
                     if (notes.length() > 0) notes.append("\n\n");
                     notes.append("VERSION ").append(v).append('\n').append(body);
@@ -131,6 +137,39 @@ final class Updates {
         } finally {
             Http.close(c);
         }
+    }
+
+    private static final int HIGHLIGHTS_MAX = 6;
+
+    /**
+     * The bullets under a release's "What's new" heading, as plain text.
+     *
+     * Release notes are written for whoever reads GitHub — build details,
+     * file layouts, how to verify a checksum. The update offer is read from a
+     * sofa by someone deciding whether to press Install, so a release can
+     * carry a short section for them and the offer shows only that. Empty
+     * when the release has no such section; the caller falls back to the
+     * full notes.
+     */
+    static java.util.List<String> highlights(String body) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        boolean in = false;
+        for (String line : body.replace("\r", "").split("\n")) {
+            String t = line.trim();
+            if (t.startsWith("#")) {
+                String h = t.replaceFirst("^#+\\s*", "").toLowerCase(Locale.ROOT)
+                        .replace('\u2019', '\'');
+                if (h.startsWith("what's new") || h.startsWith("whats new")) { in = true; continue; }
+                if (in) break;
+                continue;
+            }
+            if (!in || t.isEmpty() || t.startsWith("```")) continue;
+            String clean = t.replaceFirst("^[-*]\\s+", "").replace("**", "").replace("`", "")
+                    .replaceAll("\\[([^\\]]+)\\]\\(([^)]+)\\)", "$1").trim();
+            if (t.matches("^[-*]\\s+.*")) out.add(clean);
+            else if (!out.isEmpty()) out.set(out.size() - 1, out.get(out.size() - 1) + " " + clean);
+        }
+        return out;
     }
 
     /** Release notes as plain lines: no markdown marks, no checksum block. */
@@ -182,6 +221,10 @@ final class Updates {
         File out = new File(dir, "WaveTV-" + r.version + ".apk");
         File part = new File(dir, "WaveTV-" + r.version + ".apk.part");
         URL u = new URL(r.apkUrl);
+        // Every hop on HTTPS, the first included: the signer check would still
+        // refuse a substituted APK, but the checksum is only worth anything
+        // if nobody on the way could have swapped it too.
+        if (!"https".equals(u.getProtocol())) throw new Exception("The download isn't on HTTPS.");
         for (int hop = 0; hop < 5; hop++) { // GitHub redirects to its file host
             HttpURLConnection c = (HttpURLConnection) u.openConnection();
             try {
@@ -301,6 +344,7 @@ final class Updates {
         try {
             URL u = new URL(url);
             for (int hop = 0; hop < 5; hop++) {
+                if (!"https".equals(u.getProtocol())) return null;
                 HttpURLConnection c = (HttpURLConnection) u.openConnection();
                 try {
                     c.setInstanceFollowRedirects(false);

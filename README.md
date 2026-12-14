@@ -56,15 +56,11 @@ page.
 <tr>
 <td width="33%" valign="top">
 <img src="docs/picker-light.jpg" width="100%" alt="The Wave TV station picker in its light theme, showing a tuned station and the now-playing panel" /><br />
-<sub><b>The only screen the app draws.</b> The station list on the left, what is playing on the right — cover art, track, artist, album and the show on air, read from the station's public API. Addresses are never rendered here.</sub>
+<sub><b>The station list.</b> The station list on the left, what is playing on the right — cover art, track, artist, album and the show on air, read from the station's public API. Addresses are never rendered here.</sub>
 </td>
 <td width="33%" valign="top">
 <img src="docs/picker-dark.jpg" width="100%" alt="The same picker in its dark theme" /><br />
-<sub><b>Light, dark, or the station's own colours.</b> One button cycles them. In station mode the picker samples the loaded player's theme tokens and repaints to match whatever is on air.</sub>
-</td>
-<td width="33%" valign="top">
-<img src="docs/picker-minimal.jpg" width="100%" alt="The picker in minimal mode, with the now-playing panel collapsed to a strip above the footer" /><br />
-<sub><b>Minimal mode.</b> <code>NP</code> folds the panel down to a single strip and gives the list the full width. The level meter keeps moving only while sound is actually coming out.</sub>
+<sub><b>Light, dark, or the station's own colours,</b> chosen under Settings. In station mode the picker samples the loaded player's theme tokens and repaints to match whatever is on air.</sub>
 </td>
 </tr>
 <tr>
@@ -94,11 +90,19 @@ page.
   stations.
 - A level meter that moves only while sound is actually coming out, so a glance
   says whether the stream is live or stalled.
-- `NP` collapses the panel to a single strip and gives the list the full width.
-- A station that is answering shows a green lamp; only the tuned station is
-  labelled, and only a station that is not responding is spelled out.
-- Light, Dark, or Station theme, the last tinting the screen with the colours
-  of whatever is currently on air.
+- Each row carries its state: the tuned station shows the song under its name
+  and PLAYING or TUNED; a station that answers has a filled green lamp, and one
+  that doesn't has an empty one and says so.
+- On first run the list is an address field: type it, press Tune in.
+- Opening the app starts the last station playing behind the list, the way a
+  radio does when it's switched on (Settings › *When Wave TV opens* turns this
+  off).
+- After five minutes without a button press while something plays, the screen
+  dims to a clock and the song, drifting slowly so nothing burns in. Any button
+  wakes it and does nothing else.
+- **Settings** (or the Menu button) holds the theme — Light, Dark, or Station,
+  the last tinting the screen with the colours of whatever is on air — what
+  happens on launch, the sleep timer, the idle screen, updates and privacy.
 - Addresses are deliberately not rendered on this screen, so a photograph of a
   television does not publish someone's LAN.
 
@@ -145,7 +149,8 @@ store binary.
 
 ## Adding a station
 
-Select **+ Add station**, or Menu → Add. The address may be a LAN host such as
+On first run, type it into the address field on the station list; after that,
+select **+ Add station**. The address may be a LAN host such as
 `192.168.1.50:7700` or a public one such as `radio.example.com`. Leave the name
 blank to adopt the station's own.
 
@@ -159,17 +164,17 @@ blank to adopt the station's own.
 | Back | Close an open drawer; twice returns to the picker, audio continuing |
 | Play/Pause | Toggle tune-in, or start voice dictation while a text field is focused |
 | Stop | Mute and unmute |
-| Menu | The same menu as holding OK, on remotes that have the button |
+| Menu | The same menu as holding OK in the player; Settings on the station list |
 | Search / mic | Voice request, where the remote routes that key to applications |
 
 **Nothing is reachable only by Menu.** Not every television remote has that
 button — the Google TV Streamer's has none at all — so in the player, holding
 OK opens the same menu.
 
-On the picker: **OK** tunes in, **holding OK** on a station offers Edit, Remove
-and Forget saved password, and **Back twice** exits. Adding a station, the
-theme, the now-playing panel and the sleep timer are the four buttons along the
-top of the screen, so nothing there needs a Menu button either.
+On the picker: **OK** tunes in, **holding OK** on a station offers Edit, Move,
+Remove and Forget saved password, and **Back twice** exits. **+ Add station**
+and **Settings** are buttons along the top of the screen, so nothing there
+needs a Menu button either.
 
 ## Permissions and privacy
 
@@ -181,11 +186,10 @@ prompts on its own behalf — no location, no accounts.
 this repository's releases is for televisions without a store, so it keeps
 itself current: every few hours, while the station list is showing, it asks
 GitHub's API for the latest release. When there is one, an **UPDATE** button
-appears at the top of the station list. Installing downloads the release's
+appears at the top of the station list, and the offer lists what's new. Installing downloads the release's
 `WaveTV.apk`, refuses it unless it is Wave TV, newer, signed with the same key
 as the installed copy and matches GitHub's published SHA-256, then hands it to
-Android, which asks you to confirm. MENU › *Check for updates* checks on
-demand. The store builds (`build.ps1 -Store`, `build-aab.ps1`) leave the
+Android, which asks you to confirm. Settings › *Updates* checks on demand. The store builds (`build.ps1 -Store`, `build-aab.ps1`) leave the
 permission out, and without it the app never checks.
 
 No analytics, no telemetry, no crash reporting, no advertising. Nothing is
