@@ -60,7 +60,7 @@ page.
 </td>
 <td width="33%" valign="top">
 <img src="docs/picker-dark.jpg" width="100%" alt="The same picker in its dark theme" /><br />
-<sub><b>Light, dark, or the station's own colours,</b> one press of THEME away. In station mode the picker samples the loaded player's theme tokens and repaints to match whatever is on air.</sub>
+<sub><b>Light, dark, or the station's own colours,</b> one press of the theme button away. In station mode the picker samples the loaded player's theme tokens and repaints to match whatever is on air.</sub>
 </td>
 <td width="33%" valign="top">
 <img src="docs/settings.jpg" width="100%" alt="The Settings page: theme, what happens on launch, sleep timer, updates and about" /><br />
@@ -101,10 +101,12 @@ page.
 - Opening the app starts the last station playing behind the list, the way a
   radio does when it's switched on (Settings › *When Wave TV opens* turns this
   off).
-- **THEME** on the station list steps through Light, Dark and Station, the
-  last tinting the screen with the colours of whatever is on air. **SLEEP**
-  beside it sets the timer.
-- **Settings** (or the Menu button) holds those two as well, plus what happens
+- The masthead's buttons are marks — + to add a station, the theme's sun /
+  moon / broadcast, a clock for the sleep timer, a gear for Settings — and the
+  one under the remote opens out to say what it is. The theme button steps
+  through Light, Dark and Station, the last tinting the screen with the
+  colours of whatever is on air.
+- **Settings** (or the Menu button) holds the theme and sleep timer too, plus what happens
   on launch, updates and privacy.
 - Addresses are deliberately not rendered on this screen, so a photograph of a
   television does not publish someone's LAN.
@@ -276,6 +278,7 @@ from this repository, as are the keystore and the built APK.
 | `app/java/com/wave/tv/MediaControls.java` | The media session: the TV's own play/pause, voice commands and now-playing card |
 | `app/java/com/wave/tv/Updates.java` | Finding a newer release on GitHub and checking the download against its checksum |
 | `app/java/com/wave/tv/UpdateFlow.java` | Offering, downloading and installing an update (GitHub copy only) |
+| `app/java/com/wave/tv/ThemeGlyph.java` | The marks on the home screen buttons: sun / moon / broadcast for the theme, a clock for sleep, a gear for settings |
 | `app/java/com/wave/tv/LevelMeter.java` | The five-bar meter beside the transport |
 | `app/java/com/wave/tv/Station.java` | One entry in the picker: a name and an address |
 | `app/assets/tvhelper.js` | Injected into the page — spatial navigation and the JavaScript ↔ native bridge |

@@ -91,6 +91,10 @@ public class MainActivity extends Activity {
     private android.widget.Button addChip;
     private android.widget.Button settingsChip;
     private android.widget.Button themeChip, sleepChip;
+    private ThemeGlyph themeGlyph;
+    /** What an icon button says once the remote is on it. */
+    private interface ChipLabel { String text(); }
+    private final java.util.Map<android.widget.Button, ChipLabel> chipLabels = new java.util.HashMap<>();
     private GradientDrawable updateDot;
     /** Shown only while a newer GitHub release is known; see UpdateFlow. */
     private android.widget.Button updateChip;
@@ -575,20 +579,28 @@ public class MainActivity extends Activity {
         updateChip.setVisibility(View.GONE);
         header.addView(updateChip, headerChipLp());
 
-        addChip = buildChip("+ ADD STATION", v -> showStationDialog(null));
+        // The masthead's controls rest as marks alone — +, the theme's sun /
+        // moon / broadcast, a clock, a gear — and the one under the remote
+        // opens out to say what it is ("+ ADD STATION", "THEME · DARK"), the
+        // way the TV's own top bar does. Nothing needs decoding: the words
+        // arrive the moment the remote does. Settings carries theme and sleep
+        // too, for whoever looks there first.
+        addChip = buildChip("", v -> showStationDialog(null));
+        iconChip(addChip, new ThemeGlyph(dp(14), ThemeGlyph.PLUS), () -> "ADD STATION");
         header.addView(addChip, headerChipLp());
 
-        // Theme and sleep stay one press away on the home screen, spelled out
-        // in words: OK on THEME steps Dark → Light → Station, and SLEEP opens
-        // the hour picker. Settings carries the same two, for whoever looks
-        // there first.
-        themeChip = buildChip(themeChipLabel(), v -> cycleTheme());
+        themeGlyph = new ThemeGlyph(dp(14));
+        themeChip = buildChip("", v -> cycleTheme());
+        iconChip(themeChip, themeGlyph, this::themeChipLabel);
+        refreshThemeChip();
         header.addView(themeChip, headerChipLp());
 
-        sleepChip = buildChip(sleepChipLabel(), v -> showSleepDialog());
+        sleepChip = buildChip("", v -> showSleepDialog());
+        iconChip(sleepChip, new ThemeGlyph(dp(14), ThemeGlyph.CLOCK), this::sleepChipLabel);
         header.addView(sleepChip, headerChipLp());
 
-        settingsChip = buildChip("SETTINGS", v -> showSettings(null));
+        settingsChip = buildChip("", v -> showSettings(null));
+        iconChip(settingsChip, new ThemeGlyph(dp(14), ThemeGlyph.GEAR), () -> "SETTINGS");
         header.addView(settingsChip, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -2920,6 +2932,10 @@ public class MainActivity extends Activity {
             bg.setStroke(dp(2), Colors.withAlpha(palette.ink, 60));
             b.setTextColor(palette.ink);
         }
+        // Each mark is drawn in its button's text colour, so it follows focus
+        // and the theme without any bookkeeping of its own.
+        android.graphics.drawable.Drawable mark = b.getCompoundDrawables()[0];
+        if (mark instanceof ThemeGlyph) ((ThemeGlyph) mark).tint(b.getCurrentTextColor());
     }
 
     /** Show the UPDATE READY chip exactly while a newer version is known. */
@@ -2985,7 +3001,7 @@ public class MainActivity extends Activity {
                 if (audioLive) armSleepTimer();
                 if (npStatus != null && npStatus.length() > 0) npStatus.setText(statusLine(lastBitrate));
                 if (settingsVisible()) restyleSettingButtons();
-                if (sleepChip != null) sleepChip.setText(sleepChipLabel());
+                if (sleepChip != null) labelChip(sleepChip);
                 Toast.makeText(this, "Sleep timer set to " + hours + "h", Toast.LENGTH_SHORT).show();
             });
             // What this choice would mean, spelled out as the remote passes over it.
@@ -3299,7 +3315,7 @@ public class MainActivity extends Activity {
     /** A theme picked on the settings page. The page itself follows the fade. */
     private void setThemeMode(String mode) {
         prefs().edit().putString(KEY_THEME_MODE, mode).apply();
-        if (themeChip != null) themeChip.setText(themeChipLabel());
+        refreshThemeChip();
         refreshPalette();
     }
 
@@ -3312,12 +3328,42 @@ public class MainActivity extends Activity {
 
     private String themeChipLabel() {
         String m = themeMode();
-        return "THEME · " + (THEME_DARK.equals(m) ? "DARK"
-                : THEME_LIGHT.equals(m) ? "LIGHT" : "STATION");
+        return "THEME · " + (THEME_DARK.equals(m) ? "DARK" : THEME_LIGHT.equals(m) ? "LIGHT" : "STATION");
+    }
+
+    private void iconChip(android.widget.Button b, ThemeGlyph mark, ChipLabel label) {
+        b.setCompoundDrawablesWithIntrinsicBounds(mark, null, null, null);
+        chipLabels.put(b, label);
+        b.setOnFocusChangeListener((v, has) -> {
+            labelChip(b);
+            styleChip(b, has);
+        });
+        labelChip(b);
+        styleChip(b, b.hasFocus());
+    }
+
+    /** Words while the remote is on the button, the mark alone otherwise. */
+    private void labelChip(android.widget.Button b) {
+        ChipLabel l = chipLabels.get(b);
+        if (l == null) return;
+        String words = l.text();
+        boolean open = b.hasFocus();
+        b.setText(open ? words : "");
+        b.setCompoundDrawablePadding(open ? dp(8) : 0);
+        b.setContentDescription(words);
+    }
+
+    private void refreshThemeChip() {
+        if (themeChip == null) return;
+        String m = themeMode();
+        labelChip(themeChip);
+        themeGlyph.set(THEME_DARK.equals(m) ? ThemeGlyph.MOON
+                : THEME_LIGHT.equals(m) ? ThemeGlyph.SUN : ThemeGlyph.STATION);
+        themeGlyph.tint(themeChip.getCurrentTextColor());
     }
 
     private String sleepChipLabel() {
-        return "SLEEP · " + sleepHours() + "H";
+        return "SLEEP TIMER · " + sleepHours() + "H";
     }
 
     private boolean autoplayOn() {
