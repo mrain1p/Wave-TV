@@ -39,7 +39,6 @@ THE PICKER
 • Light, Dark, or Station theme in Settings — the last repaints the screen in the colours of whatever is on air
 • Each station shows its state: the song that is on, or that it isn't answering
 • Opens straight into the last station, as a radio does — or waits for you, your choice
-• After five quiet minutes the screen dims to a slowly drifting clock and the song, so nothing burns in
 
 IN THE PLAYER
 • Full D-pad navigation across the station's real controls, with a visible focus ring — decorative targets are skipped, so focus only lands where OK does something
@@ -126,8 +125,7 @@ Worth knowing while reviewing:
 ## Release notes ("What's new", max 500 chars)
 
 A redesigned station list with a Settings page, larger text, and pop-ups that
-match the app. Opens straight into your last station. A dim clock after five
-quiet minutes. The TV's own play/pause and voice controls now reach the stream.
+match the app. Opens straight into your last station. The TV's own play/pause and voice controls now reach the stream.
 The sleep timer always starts, and the keyboard opens on Fire TV. BACK leaves
 the player reliably. Many smaller fixes.
 

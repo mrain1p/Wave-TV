@@ -17,6 +17,13 @@ has no licence to, and presented the app as a way to hear commercial music —
 which is not what it is for, and is the likeliest thing to have failed
 Amazon's content review.
 
+The three station-list frames (`01`–`03`, retaken for 1.6.0) needed no
+retouching: they come from a test build that reports the same placeholder
+track, artist, album, host and cover in place of what the station's API
+returned, so the app itself drew them. The interface code is the release
+code. The three player frames (`04`–`06`) are the older retouched captures;
+the station's player hasn't changed since.
+
 ## What was and was not changed
 
 Only content was substituted. No part of the interface, layout, control or
@@ -41,7 +48,7 @@ Capture at **1920×1080** on a real television.
 | --- | --- |
 | `01-picker-light.png` | The picker in its light theme, a station tuned, now-playing panel filled |
 | `02-picker-dark.png` | The same picker in dark theme |
-| `03-picker-minimal.png` | Minimal mode — `NP` pressed, panel folded to a strip |
+| `03-settings.png` | The Settings page |
 | `04-player.png` | The station's player, D-pad focus ring visible |
 | `05-request.png` | The request drawer, opened by remote |
 | `06-keyboard.png` | The on-screen keyboard over the request slip |
@@ -51,7 +58,7 @@ Capture at **1920×1080** on a real television.
 - `store/amazon/screenshots/` and `store/play/screenshots/` — the same six
   PNGs; both stores take an identical set.
 - `docs/` — the same frames as JPG (`picker-light.jpg`, `picker-dark.jpg`,
-  `picker-minimal.jpg`, `player.jpg`, `request.jpg`, `keyboard.jpg`) for the
+  `settings.jpg`, `player.jpg`, `request.jpg`, `keyboard.jpg`) for the
   README table.
 
 Screenshots must be genuine captures of the running app. Do not mock the

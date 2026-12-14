@@ -49,8 +49,7 @@ automatically if you leave it blank); now-playing at a glance with cover art,
 track, artist, album, and the show or DJ on air; a level meter that moves only
 while sound is actually playing; Light, Dark, or Station theme in Settings, the
 last repainting the screen in the colours of whatever is on air. It opens
-straight into the last station (or waits, if you prefer), and after five quiet
-minutes dims to a slowly drifting clock so nothing burns into the screen.
+straight into the last station, or waits, if you prefer.
 
 IN THE PLAYER
 
@@ -90,7 +89,7 @@ https://github.com/mrain1p/Wave-TV
 - Ships empty: no catalogue, no directory, no search, no included stations
 - Native station picker driven entirely by the Fire TV remote
 - Now-playing panel: cover art, track, artist, album, and the show or DJ on air
-- Opens into your last station; a dim drifting clock after five quiet minutes
+- Opens into your last station, or waits for you — your choice in Settings
 - Full D-pad navigation of your server's own player, with a visible focus ring
 - Song requests by remote, including voice dictation; sleep timer one to six hours
 - Works with private servers (members gate and basic auth) and LAN addresses
@@ -123,10 +122,8 @@ https://github.com/mrain1p/Wave-TV
 Wave TV 1.6.0
 
 - A redesigned station list, with a Settings page for the theme, the sleep
-  timer, what happens on launch, and the idle screen.
+  timer and what happens on launch.
 - Opens straight into your last station (or waits, if you prefer).
-- After five quiet minutes the screen dims to a slowly drifting clock and the
-  song.
 - Play/pause on the Fire TV remote and "Alexa, pause" reach the stream even
   with Wave TV in the background.
 - The keyboard now opens on Fire TV when you press Select on a text field.

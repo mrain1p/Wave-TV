@@ -62,6 +62,10 @@ page.
 <img src="docs/picker-dark.jpg" width="100%" alt="The same picker in its dark theme" /><br />
 <sub><b>Light, dark, or the station's own colours,</b> chosen under Settings. In station mode the picker samples the loaded player's theme tokens and repaints to match whatever is on air.</sub>
 </td>
+<td width="33%" valign="top">
+<img src="docs/settings.jpg" width="100%" alt="The Settings page: theme, what happens on launch, sleep timer, updates and about" /><br />
+<sub><b>Settings,</b> from the button on the station list or the remote's Menu key: theme, whether the last station plays on launch, the sleep timer, updates and privacy.</sub>
+</td>
 </tr>
 <tr>
 <td width="33%" valign="top">
@@ -97,12 +101,9 @@ page.
 - Opening the app starts the last station playing behind the list, the way a
   radio does when it's switched on (Settings › *When Wave TV opens* turns this
   off).
-- After five minutes without a button press while something plays, the screen
-  dims to a clock and the song, drifting slowly so nothing burns in. Any button
-  wakes it and does nothing else.
 - **Settings** (or the Menu button) holds the theme — Light, Dark, or Station,
   the last tinting the screen with the colours of whatever is on air — what
-  happens on launch, the sleep timer, the idle screen, updates and privacy.
+  happens on launch, the sleep timer, updates and privacy.
 - Addresses are deliberately not rendered on this screen, so a photograph of a
   television does not publish someone's LAN.
 

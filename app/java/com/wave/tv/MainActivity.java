@@ -59,7 +59,6 @@ public class MainActivity extends Activity {
     /** Whether launching Wave TV starts the last station playing. */
     private static final String KEY_AUTOPLAY = "autoplay";
     /** Whether the dim clock comes up after a few minutes without a key press. */
-    private static final String KEY_IDLE = "idleScreen";
     private static final int SLEEP_HOURS_DEFAULT = 6;
     private static final int SLEEP_HOURS_MAX = 6;
     private static final int REQ_VOICE = 61;
@@ -261,7 +260,6 @@ public class MainActivity extends Activity {
         // had already gone (rare, but then this is where its answer arrives).
         boolean fromInstaller = updates.onNewIntent(getIntent());
         if (savedInstanceState == null && !fromInstaller && autoplayOn()) resumeLastStation();
-        ui.post(idleCheck);
     }
 
     /**
@@ -993,9 +991,7 @@ public class MainActivity extends Activity {
         // remote. At rest it was ringed in the accent, which on the first-run
         // screen made it look selected alongside the address field.
         if (focused) {
-            bg.setColor(palette.ink);
-            bg.setStroke(dp(2), palette.accent);
-            b.setTextColor(palette.bg);
+            Sheet.focusLook(this, b, bg, palette.bg, palette);
         } else {
             bg.setColor(Colors.blend(palette.bg, palette.accent, 0.18f));
             bg.setStroke(0, Color.TRANSPARENT);
@@ -1671,7 +1667,6 @@ public class MainActivity extends Activity {
         npStatus.setText(statusLine(""));
         setTunedTrackLine("between tracks");
         setCover(null);
-        refreshIdle();
     }
 
     /** Nothing picked yet: the panel says so rather than sitting blank. */
@@ -1740,7 +1735,6 @@ public class MainActivity extends Activity {
         setTunedTrackLine(np.artist.isEmpty() ? np.title : np.title + " — " + np.artist);
 
         loadCover(base, np.coverId);
-        refreshIdle();
     }
 
     /** The bitrate the panel last showed, so a playback change can redraw the line. */
@@ -1805,14 +1799,12 @@ public class MainActivity extends Activity {
 
     private void setCover(android.graphics.Bitmap bmp) {
         controls.art(bmp);
-        coverBitmap = bmp;
         if (bmp == null) {
             shownCoverId = null;
             npArt.setImageDrawable(null);
         } else {
             npArt.setImageBitmap(bmp);
         }
-        refreshIdle();
     }
 
     /** Pull album art through the station's cover proxy; only on a track change. */
@@ -1821,7 +1813,7 @@ public class MainActivity extends Activity {
         if (subsonicId.equals(shownCoverId)) return;
         shownCoverId = subsonicId;
         // Decoded a little past the panel's 118dp square so it stays sharp
-        // on a 4K panel's scaling; the idle screen's smaller copy shares it.
+        // on a 4K panel's scaling.
         final int artPx = dp(150);
         offThread(() -> {
             android.graphics.Bitmap bmp = null;
@@ -1842,9 +1834,7 @@ public class MainActivity extends Activity {
                 if (!subsonicId.equals(shownCoverId)) return; // a later track won
                 npArt.setImageBitmap(out);            // null clears it
                 controls.art(out);
-                coverBitmap = out;
-                refreshIdle();
-            });
+                    });
         });
     }
 
@@ -1909,7 +1899,7 @@ public class MainActivity extends Activity {
         rememberBg.setCornerRadius(dp(4));
         remember.setBackground(rememberBg);
         remember.setOnFocusChangeListener((v, has) -> {
-            rememberBg.setStroke(has ? dp(2) : 0, palette.accent);
+            rememberBg.setStroke(has ? dp(3) : 0, palette.accent);
             remember.setTextColor(has ? palette.ink : palette.muted);
         });
         remember.setPadding(dp(4), dp(6), dp(12), dp(6));
@@ -2042,7 +2032,6 @@ public class MainActivity extends Activity {
             npStatus.setText(statusLine(lastBitrate));
         }
         if (changed && stationsVisible()) refreshStationList(); // PLAYING / TUNED
-        if (!playing) hideIdle(); // a clock over a silent screen says nothing
     }
 
     /**
@@ -2226,7 +2215,7 @@ public class MainActivity extends Activity {
     /** Accent outline while the view holds D-pad focus. */
     private void strokeOnFocus(View v, final GradientDrawable bg) {
         v.setOnFocusChangeListener((view, has) ->
-                bg.setStroke(dp(has ? 2 : 1), has ? palette.accent : Colors.withAlpha(palette.ink, 90)));
+                bg.setStroke(dp(has ? 3 : 1), has ? palette.accent : Colors.withAlpha(palette.ink, 90)));
     }
 
     private EditText dlgField(String hintText) {
@@ -2265,7 +2254,7 @@ public class MainActivity extends Activity {
         // turned auto-show on for good, and every later pass through the field
         // on the way to the buttons threw the keyboard back up.
         e.setOnFocusChangeListener((v, has) -> {
-            bg.setStroke(dp(has ? 2 : 1), has ? palette.accent : Colors.withAlpha(palette.ink, 90));
+            bg.setStroke(dp(has ? 3 : 1), has ? palette.accent : Colors.withAlpha(palette.ink, 90));
             if (!has) e.setShowSoftInputOnFocus(false);
         });
         return e;
@@ -2646,19 +2635,6 @@ public class MainActivity extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        lastKeyAt = android.os.SystemClock.uptimeMillis();
-        // Any button wakes the idle screen, and does only that: the press
-        // that woke it is swallowed until it is let go, so it can't also
-        // tune a station or open a menu nobody could see coming.
-        if (idleVisible() && event.getAction() == KeyEvent.ACTION_DOWN) {
-            hideIdle();
-            wakeKey = event.getKeyCode();
-            return true;
-        }
-        if (wakeKey != -1 && event.getKeyCode() == wakeKey) {
-            if (event.getAction() == KeyEvent.ACTION_UP) wakeKey = -1;
-            return true;
-        }
         // OK on a focused text field opens the (held-back) keyboard. This must
         // run before the WebView sees the key, or it would type Enter — which
         // submits the request textarea. The matching key-up is swallowed too.
@@ -2914,8 +2890,8 @@ public class MainActivity extends Activity {
 
     /**
      * The app's one focus treatment, the same as in every pop-up and on the
-     * settings page: the thing under the remote is filled with the ink and
-     * ringed in the accent, and nothing else on screen is. At rest a chip is
+     * settings page: the thing under the remote is tinted and ringed in the
+     * accent, like a focused station row, and nothing else on screen is. At rest a chip is
      * a quiet outline; the update chip is news rather than furniture, so it
      * rests on an accent-tinted fill with its lamp instead.
      */
@@ -2923,9 +2899,7 @@ public class MainActivity extends Activity {
         GradientDrawable bg = chipBgs.get(b);
         if (bg == null) return;
         if (focused) {
-            bg.setColor(palette.ink);
-            bg.setStroke(dp(2), palette.accent);
-            b.setTextColor(palette.bg);
+            Sheet.focusLook(this, b, bg, palette.bg, palette);
         } else if (b == updateChip) {
             bg.setColor(Colors.blend(palette.bg, palette.accent, 0.16f));
             bg.setStroke(0, Color.TRANSPARENT);
@@ -3157,14 +3131,6 @@ public class MainActivity extends Activity {
         android.widget.Button sleepBtn = settingButton(r, sleepLabel(), null, this::showSleepDialog);
         sleepRowValue = sleepBtn;
 
-        // Idle screen
-        r = settingRow(rows, "Idle screen",
-                "A dim clock and the song after 5 quiet minutes, so nothing burns in.");
-        settingButton(r, "AFTER 5 MIN", this::idleOn,
-                () -> prefs().edit().putBoolean(KEY_IDLE, true).apply());
-        settingButton(r, "OFF", () -> !idleOn(),
-                () -> prefs().edit().putBoolean(KEY_IDLE, false).apply());
-
         // Updates
         if (updates.enabled()) {
             r = settingRow(rows, "Updates", updatesLine());
@@ -3328,10 +3294,6 @@ public class MainActivity extends Activity {
         return prefs().getBoolean(KEY_AUTOPLAY, true);
     }
 
-    private boolean idleOn() {
-        return prefs().getBoolean(KEY_IDLE, true);
-    }
-
     private String sleepLabel() {
         int h = sleepHours();
         return "AFTER " + h + (h == 1 ? " HOUR" : " HOURS") + "  ›";
@@ -3364,194 +3326,6 @@ public class MainActivity extends Activity {
                 .button("Close", Sheet.PRIMARY, null)
                 .width(640)
                 .show();
-    }
-
-    /* ------------------------------------------------------------------ */
-    /* Idle screen                                                         */
-    /* ------------------------------------------------------------------ */
-
-    private static final long IDLE_AFTER_MS = 5 * 60 * 1000;
-    private FrameLayout idleView;
-    private LinearLayout idleContent;
-    private TextView idleClock, idleTitle, idleArtist, idleStation;
-    private android.widget.ImageView idleArt;
-    private long lastKeyAt = android.os.SystemClock.uptimeMillis();
-    /** A key that woke the idle screen, swallowed until it is let go. */
-    private int wakeKey = -1;
-    private android.graphics.Bitmap coverBitmap;
-
-    private boolean idleVisible() {
-        return idleView != null && idleView.getVisibility() == View.VISIBLE;
-    }
-
-    /**
-     * Checks twice a minute whether to dim down. Only over Wave TV's own
-     * screens with sound actually playing, with nothing open on top, and
-     * never over the station's player — that page is the station's to draw.
-     */
-    private final Runnable idleCheck = new Runnable() {
-        @Override
-        public void run() {
-            ui.removeCallbacks(this);
-            if (inBackground) return;
-            if (!idleVisible() && idleOn() && audioLive && stationsVisible()
-                    && !Sheet.anyShowing()
-                    && android.os.SystemClock.uptimeMillis() - lastKeyAt >= IDLE_AFTER_MS) {
-                showIdle();
-            }
-            ui.postDelayed(this, 30_000);
-        }
-    };
-
-    /** The clock ticks and, once a minute, the whole block moves a little. */
-    private final Runnable idleTick = new Runnable() {
-        private int ticks = 0;
-        @Override
-        public void run() {
-            if (!idleVisible()) return;
-            setIdleClock();
-            if (++ticks % 4 == 0) driftIdle();
-            ui.postDelayed(this, 15_000);
-        }
-    };
-
-    private void buildIdle() {
-        idleView = new FrameLayout(this);
-        idleView.setBackgroundColor(Color.BLACK);
-        idleView.setVisibility(View.GONE);
-
-        idleContent = new LinearLayout(this);
-        idleContent.setOrientation(LinearLayout.VERTICAL);
-        idleContent.setGravity(Gravity.CENTER_HORIZONTAL);
-
-        idleClock = new TextView(this);
-        idleClock.setTextSize(110);
-        idleClock.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
-        idleClock.setTextColor(Color.rgb(190, 185, 176));
-        idleClock.setIncludeFontPadding(false);
-        idleClock.setSingleLine(true);
-        idleContent.addView(idleClock);
-
-        LinearLayout song = new LinearLayout(this);
-        song.setOrientation(LinearLayout.HORIZONTAL);
-        song.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams songLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        songLp.topMargin = dp(18);
-        idleContent.addView(song, songLp);
-
-        idleArt = new android.widget.ImageView(this);
-        idleArt.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
-        idleArt.setAlpha(0.8f);
-        song.addView(idleArt, new LinearLayout.LayoutParams(dp(72), dp(72)));
-
-        LinearLayout words = new LinearLayout(this);
-        words.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams wordsLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        wordsLp.leftMargin = dp(16);
-        song.addView(words, wordsLp);
-
-        idleTitle = idleText(words, 17, Color.rgb(170, 165, 157), true);
-        idleTitle.setMaxWidth(dp(420));
-        idleArtist = idleText(words, 13, Color.rgb(120, 115, 108), false);
-        idleArtist.setMaxWidth(dp(420));
-        idleStation = idleText(words, 11, Color.rgb(150, 70, 60), false);
-        idleStation.setLetterSpacing(0.16f);
-        idleStation.setPadding(0, dp(6), 0, 0);
-
-        TextView wake = new TextView(this);
-        wake.setText("ANY BUTTON TO WAKE");
-        wake.setTextSize(10);
-        wake.setLetterSpacing(0.2f);
-        wake.setTypeface(Typeface.MONOSPACE);
-        wake.setTextColor(Color.rgb(80, 77, 72));
-        LinearLayout.LayoutParams wakeLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        wakeLp.topMargin = dp(26);
-        idleContent.addView(wake, wakeLp);
-
-        idleView.addView(idleContent, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER));
-        root.addView(idleView, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-    }
-
-    private TextView idleText(LinearLayout parent, float sp, int color, boolean bold) {
-        TextView t = new TextView(this);
-        t.setTextSize(sp);
-        t.setTextColor(color);
-        t.setSingleLine(true);
-        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        t.setTypeface(Typeface.create(Typeface.MONOSPACE, bold ? Typeface.BOLD : Typeface.NORMAL));
-        parent.addView(t);
-        return t;
-    }
-
-    private void showIdle() {
-        if (idleView == null) buildIdle();
-        idleView.bringToFront();
-        CharSequence title = nowPlayingText.getText();
-        boolean hasTrack = npTrackForUrl != null && npTrackForUrl.equals(currentUrl);
-        idleTitle.setText(hasTrack ? title : currentStationName());
-        idleArtist.setText(hasTrack ? npArtist.getText() : "");
-        idleArtist.setVisibility(hasTrack && npArtist.length() > 0 ? View.VISIBLE : View.GONE);
-        idleStation.setText("●  " + currentStationName().toUpperCase(Locale.US));
-        idleArt.setImageBitmap(coverBitmap);
-        idleArt.setVisibility(coverBitmap != null ? View.VISIBLE : View.GONE);
-        // The time goes in before the block is first measured: filled in
-        // afterwards, the block had already been sized (and moved) for an
-        // empty clock, and the time ran off the edge of the screen.
-        setIdleClock();
-        idleContent.setTranslationX(0);
-        idleContent.setTranslationY(0);
-        idleView.setAlpha(0f);
-        idleView.setVisibility(View.VISIBLE);
-        idleView.animate().alpha(1f).setDuration(900).start();
-        ui.removeCallbacks(idleTick);
-        ui.post(idleTick);
-    }
-
-    private void hideIdle() {
-        if (!idleVisible()) return;
-        ui.removeCallbacks(idleTick);
-        idleView.animate().cancel();
-        idleView.setVisibility(View.GONE);
-        lastKeyAt = android.os.SystemClock.uptimeMillis();
-    }
-
-    /** Keep the idle screen's contents current while it is up. */
-    private void refreshIdle() {
-        if (idleVisible()) showIdleContentOnly();
-    }
-
-    private void showIdleContentOnly() {
-        boolean hasTrack = npTrackForUrl != null && npTrackForUrl.equals(currentUrl);
-        idleTitle.setText(hasTrack ? nowPlayingText.getText() : currentStationName());
-        idleArtist.setText(hasTrack ? npArtist.getText() : "");
-        idleArtist.setVisibility(hasTrack && npArtist.length() > 0 ? View.VISIBLE : View.GONE);
-        idleArt.setImageBitmap(coverBitmap);
-        idleArt.setVisibility(coverBitmap != null ? View.VISIBLE : View.GONE);
-    }
-
-    private void setIdleClock() {
-        idleClock.setText(android.text.format.DateFormat.getTimeFormat(this)
-                .format(new java.util.Date()));
-    }
-
-    /** A slow step somewhere else on the screen, so nothing sits in one place for hours. */
-    private void driftIdle() {
-        int w = idleView.getWidth(), h = idleView.getHeight();
-        int cw = idleContent.getWidth(), ch = idleContent.getHeight();
-        if (w == 0 || cw == 0) return;
-        float maxX = Math.max(0, (w - cw) / 2f - dp(40));
-        float maxY = Math.max(0, (h - ch) / 2f - dp(30));
-        java.util.Random rnd = new java.util.Random();
-        idleContent.animate()
-                .translationX((rnd.nextFloat() * 2 - 1) * maxX)
-                .translationY((rnd.nextFloat() * 2 - 1) * maxY)
-                .setDuration(2500).start();
     }
 
     /* ------------------------------------------------------------------ */
@@ -3751,8 +3525,6 @@ public class MainActivity extends Activity {
         // forever. (Audio, if playing, carries on in the WebView.)
         ui.removeCallbacks(nowPlayingPoll);
         ui.removeCallbacks(palettePoll);
-        ui.removeCallbacks(idleCheck);
-        hideIdle();
         // ...but a stream left playing still feeds the system's now-playing card.
         inBackground = true;
         ui.removeCallbacks(sessionPoll);
@@ -3763,8 +3535,6 @@ public class MainActivity extends Activity {
     protected void onRestart() {
         super.onRestart();
         inBackground = false;
-        lastKeyAt = android.os.SystemClock.uptimeMillis();
-        ui.post(idleCheck);
         if (pageLoaded && currentUrl != null) {
             ui.removeCallbacks(palettePoll);
             ui.post(palettePoll);

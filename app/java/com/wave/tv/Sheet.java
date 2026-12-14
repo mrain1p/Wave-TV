@@ -37,21 +37,6 @@ final class Sheet {
 
     static final int PLAIN = 0, PRIMARY = 1, DANGER = 2, CURRENT = 3;
 
-    /**
-     * Sheets that have been shown, held weakly. The idle screen stays away
-     * while any of them is actually on screen. Asked of the dialogs
-     * themselves rather than kept as a count, which a sheet that never heard
-     * its own dismissal — its activity torn down under it — would have left
-     * stuck, and the idle screen would never have come up again.
-     */
-    private static final java.util.Set<Sheet> shown =
-            java.util.Collections.newSetFromMap(new java.util.WeakHashMap<Sheet, Boolean>());
-
-    static boolean anyShowing() {
-        for (Sheet s : shown) if (s.d.isShowing()) return true;
-        return false;
-    }
-
     private final Activity a;
     private final Palette p;
     private final Dialog d;
@@ -90,7 +75,6 @@ final class Sheet {
 
         d.setContentView(frame);
         d.setOnDismissListener(x -> {
-            shown.remove(this);
             if (onDismiss != null) onDismiss.run();
         });
     }
@@ -272,7 +256,6 @@ final class Sheet {
             w.setDimAmount(0.72f);
         }
         d.show();
-        shown.add(this);
         if (focusFirst != null) {
             focusFirst.requestFocus();
             // A focus hook on the first button has to run for the initial
@@ -350,11 +333,8 @@ final class Sheet {
      */
     static void styleButton(Activity a, Palette p, Button b, GradientDrawable bg,
                             int style, boolean focused) {
-        float density = a.getResources().getDisplayMetrics().density;
         if (focused) {
-            bg.setColor(p.ink);
-            bg.setStroke(Math.round(2 * density), p.accent);
-            b.setTextColor(p.bg);
+            focusLook(a, b, bg, p.surface, p);
             return;
         }
         bg.setStroke(0, Color.TRANSPARENT);
@@ -365,6 +345,20 @@ final class Sheet {
             bg.setColor(Colors.blend(p.surface, p.ink, 0.08f));
             b.setTextColor(style == DANGER ? p.accentText : p.ink);
         }
+    }
+
+    /**
+     * The one look for "this is under the remote", shared by every button in
+     * the app: a warm tint of the surface it sits on, ringed in the accent —
+     * the same as a focused station row. A solid fill in the text colour was
+     * tried first; in the light theme that turned the focused button into a
+     * black slab that looked like a different kind of control altogether.
+     */
+    static void focusLook(Activity a, Button b, GradientDrawable bg, int under, Palette p) {
+        float density = a.getResources().getDisplayMetrics().density;
+        bg.setColor(Colors.blend(under, p.accent, 0.22f));
+        bg.setStroke(Math.round(3 * density), p.accent);
+        b.setTextColor(p.ink);
     }
 
     private TextView text(String s, float sp, int color, boolean bold) {
