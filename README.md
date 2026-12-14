@@ -60,7 +60,7 @@ page.
 </td>
 <td width="33%" valign="top">
 <img src="docs/picker-dark.jpg" width="100%" alt="The same picker in its dark theme" /><br />
-<sub><b>Light, dark, or the station's own colours,</b> chosen under Settings. In station mode the picker samples the loaded player's theme tokens and repaints to match whatever is on air.</sub>
+<sub><b>Light, dark, or the station's own colours,</b> one press of THEME away. In station mode the picker samples the loaded player's theme tokens and repaints to match whatever is on air.</sub>
 </td>
 <td width="33%" valign="top">
 <img src="docs/settings.jpg" width="100%" alt="The Settings page: theme, what happens on launch, sleep timer, updates and about" /><br />
@@ -101,9 +101,11 @@ page.
 - Opening the app starts the last station playing behind the list, the way a
   radio does when it's switched on (Settings › *When Wave TV opens* turns this
   off).
-- **Settings** (or the Menu button) holds the theme — Light, Dark, or Station,
-  the last tinting the screen with the colours of whatever is on air — what
-  happens on launch, the sleep timer, updates and privacy.
+- **THEME** on the station list steps through Light, Dark and Station, the
+  last tinting the screen with the colours of whatever is on air. **SLEEP**
+  beside it sets the timer.
+- **Settings** (or the Menu button) holds those two as well, plus what happens
+  on launch, updates and privacy.
 - Addresses are deliberately not rendered on this screen, so a photograph of a
   television does not publish someone's LAN.
 
@@ -270,8 +272,10 @@ from this repository, as are the keystore and the built APK.
 | `app/java/com/wave/tv/Http.java` | Calls to a station's public API: timeouts, credentials, bounded reads, cover decoding |
 | `app/java/com/wave/tv/Palette.java` | The picker's colour scheme, and reading a station's own theme tokens |
 | `app/java/com/wave/tv/Colors.java` | Wave TV's ink, and the contrast arithmetic that keeps a station's theme readable |
-| `app/java/com/wave/tv/ThemeGlyph.java` | The sun / moon / broadcast marks on the theme toggle |
-| `app/java/com/wave/tv/MicGlyph.java` | The studio mic that marks the show/DJ line |
+| `app/java/com/wave/tv/Sheet.java` | The pop-up panel every dialog uses, and the one focus look all buttons share |
+| `app/java/com/wave/tv/MediaControls.java` | The media session: the TV's own play/pause, voice commands and now-playing card |
+| `app/java/com/wave/tv/Updates.java` | Finding a newer release on GitHub and checking the download against its checksum |
+| `app/java/com/wave/tv/UpdateFlow.java` | Offering, downloading and installing an update (GitHub copy only) |
 | `app/java/com/wave/tv/LevelMeter.java` | The five-bar meter beside the transport |
 | `app/java/com/wave/tv/Station.java` | One entry in the picker: a name and an address |
 | `app/assets/tvhelper.js` | Injected into the page — spatial navigation and the JavaScript ↔ native bridge |

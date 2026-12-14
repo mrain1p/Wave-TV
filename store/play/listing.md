@@ -36,7 +36,7 @@ THE PICKER
 • Add the SUB/WAVE servers you listen to; a station's name is adopted automatically if you leave it blank
 • Now-playing at a glance: cover art, track, artist, album, and the show or DJ on air
 • A level meter that moves only while sound is actually playing, so you can see a stalled stream
-• Light, Dark, or Station theme in Settings — the last repaints the screen in the colours of whatever is on air
+• Light, Dark, or Station theme, one button on the home screen — the last repaints the screen in the colours of whatever is on air
 • Each station shows its state: the song that is on, or that it isn't answering
 • Opens straight into the last station, as a radio does — or waits for you, your choice
 

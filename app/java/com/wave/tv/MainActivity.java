@@ -90,6 +90,7 @@ public class MainActivity extends Activity {
     private android.widget.Button playButton;
     private android.widget.Button addChip;
     private android.widget.Button settingsChip;
+    private android.widget.Button themeChip, sleepChip;
     private GradientDrawable updateDot;
     /** Shown only while a newer GitHub release is known; see UpdateFlow. */
     private android.widget.Button updateChip;
@@ -576,6 +577,16 @@ public class MainActivity extends Activity {
 
         addChip = buildChip("+ ADD STATION", v -> showStationDialog(null));
         header.addView(addChip, headerChipLp());
+
+        // Theme and sleep stay one press away on the home screen, spelled out
+        // in words: OK on THEME steps Dark → Light → Station, and SLEEP opens
+        // the hour picker. Settings carries the same two, for whoever looks
+        // there first.
+        themeChip = buildChip(themeChipLabel(), v -> cycleTheme());
+        header.addView(themeChip, headerChipLp());
+
+        sleepChip = buildChip(sleepChipLabel(), v -> showSleepDialog());
+        header.addView(sleepChip, headerChipLp());
 
         settingsChip = buildChip("SETTINGS", v -> showSettings(null));
         header.addView(settingsChip, new LinearLayout.LayoutParams(
@@ -2974,6 +2985,7 @@ public class MainActivity extends Activity {
                 if (audioLive) armSleepTimer();
                 if (npStatus != null && npStatus.length() > 0) npStatus.setText(statusLine(lastBitrate));
                 if (settingsVisible()) restyleSettingButtons();
+                if (sleepChip != null) sleepChip.setText(sleepChipLabel());
                 Toast.makeText(this, "Sleep timer set to " + hours + "h", Toast.LENGTH_SHORT).show();
             });
             // What this choice would mean, spelled out as the remote passes over it.
@@ -3287,7 +3299,25 @@ public class MainActivity extends Activity {
     /** A theme picked on the settings page. The page itself follows the fade. */
     private void setThemeMode(String mode) {
         prefs().edit().putString(KEY_THEME_MODE, mode).apply();
+        if (themeChip != null) themeChip.setText(themeChipLabel());
         refreshPalette();
+    }
+
+    /** THEME on the home screen: one press moves to the next of the three. */
+    private void cycleTheme() {
+        String m = themeMode();
+        setThemeMode(THEME_DARK.equals(m) ? THEME_LIGHT
+                : THEME_LIGHT.equals(m) ? THEME_STATION : THEME_DARK);
+    }
+
+    private String themeChipLabel() {
+        String m = themeMode();
+        return "THEME · " + (THEME_DARK.equals(m) ? "DARK"
+                : THEME_LIGHT.equals(m) ? "LIGHT" : "STATION");
+    }
+
+    private String sleepChipLabel() {
+        return "SLEEP · " + sleepHours() + "H";
     }
 
     private boolean autoplayOn() {
