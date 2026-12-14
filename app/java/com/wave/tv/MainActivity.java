@@ -95,6 +95,10 @@ public class MainActivity extends Activity {
     /** Shown only while a newer GitHub release is known; see UpdateFlow. */
     private android.widget.Button updateChip;
     private UpdateFlow updates;
+    /** The stream's system-wide now-playing card and remote/voice controls. */
+    private MediaControls controls;
+    /** Between onStop and onRestart: nothing of ours is on screen. */
+    private boolean inBackground = false;
     private TextView titleView, noteView, emptyView, footHint, footVersion;
     private View accentRule, hairRule, npRule, npCaptionRule, npFootRule, stripRule;
     private ThemeGlyph themeGlyph;
@@ -225,6 +229,19 @@ public class MainActivity extends Activity {
         updates = new UpdateFlow(this, prefs(), new UpdateFlow.Host() {
             @Override public void updateStateChanged() { refreshUpdateChip(); }
             @Override public boolean pickerShowing() { return stationsVisible(); }
+        });
+
+        controls = new MediaControls(this, new MediaControls.Transport() {
+            @Override public void play() {
+                if (audioLive || currentUrl == null || !pageLoaded) return;
+                js("window.__swtvKey && __swtvKey('k')");
+                ui.postDelayed(MainActivity.this::syncPlaybackState, 400);
+            }
+            @Override public void pause() {
+                if (!audioLive) return;
+                js("window.__swtvStop && __swtvStop()");
+                ui.postDelayed(MainActivity.this::syncPlaybackState, 600);
+            }
         });
 
         root = new FrameLayout(this);
@@ -658,7 +675,7 @@ public class MainActivity extends Activity {
         npLabel = new TextView(this);
         npLabel.setText("NOW PLAYING");
         npLabel.setTextColor(Colors.VERMILION);
-        npLabel.setTextSize(8);
+        npLabel.setTextSize(10);
         npLabel.setTypeface(Typeface.MONOSPACE);
         npLabel.setLetterSpacing(0.32f);
         labelRow.addView(npLabel);
@@ -685,7 +702,7 @@ public class MainActivity extends Activity {
         showRow.addView(mic, micLp);
 
         npShowName = new TextView(this);
-        npShowName.setTextSize(8);
+        npShowName.setTextSize(10);
         npShowName.setTypeface(Typeface.MONOSPACE);
         npShowName.setLetterSpacing(0.18f);
         npShowName.setSingleLine(true);
@@ -734,7 +751,7 @@ public class MainActivity extends Activity {
         npPanel.addView(npArtist);
 
         npAlbum = new TextView(this);
-        npAlbum.setTextSize(8);
+        npAlbum.setTextSize(10);
         npAlbum.setTypeface(Typeface.MONOSPACE);
         npAlbum.setSingleLine(true);
         npAlbum.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -765,7 +782,7 @@ public class MainActivity extends Activity {
         footText.setOrientation(LinearLayout.VERTICAL);
 
         npStation = new TextView(this);
-        npStation.setTextSize(8);
+        npStation.setTextSize(10);
         npStation.setTypeface(Typeface.MONOSPACE);
         npStation.setLetterSpacing(0.1f);
         npStation.setSingleLine(true);
@@ -773,7 +790,7 @@ public class MainActivity extends Activity {
         footText.addView(npStation);
 
         npStatus = new TextView(this);
-        npStatus.setTextSize(8);
+        npStatus.setTextSize(10);
         npStatus.setTypeface(Typeface.MONOSPACE);
         npStatus.setSingleLine(true);
         npStatus.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -822,7 +839,7 @@ public class MainActivity extends Activity {
 
         stripCaption = new TextView(this);
         stripCaption.setText("NOW PLAYING");
-        stripCaption.setTextSize(9);
+        stripCaption.setTextSize(11);
         stripCaption.setTypeface(Typeface.MONOSPACE);
         stripCaption.setLetterSpacing(0.28f);
         stripCaption.setSingleLine(true);
@@ -863,24 +880,30 @@ public class MainActivity extends Activity {
         footer.setPadding(0, dp(9), 0, 0);
 
         noteView = footLabel("an unofficial community player for Subwave stations", 0f);
-        footer.addView(noteView, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        footer.addView(noteView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // The legend the masthead used to carry. Centre it by giving the two
-        // ends equal weight rather than by measuring anything.
+        // The legend takes the space between the two ends and centres itself
+        // in it. Giving the ends equal weight instead (to centre the legend
+        // on the screen) left the note half the leftover width, and once the
+        // footer type grew to a size readable from the sofa the note — the
+        // line that says this is unofficial — was the part cut off.
         //
         // It no longer promises MENU. The Google TV Streamer's remote has no
         // menu button at all, so a legend naming it was instructions for a key
         // a viewer may not own — and everything that menu offers on this screen
         // is on a chip or on BACK anyway.
-        footHint = footLabel("OK TUNE IN · HOLD OK FOR OPTIONS · BACK TWICE TO EXIT", 0.14f);
-        footer.addView(footHint, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        footHint = footLabel("OK TUNE IN · HOLD OK FOR OPTIONS · BACK TWICE TO EXIT", 0.08f);
+        footHint.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        hintLp.leftMargin = dp(16);
+        hintLp.rightMargin = dp(16);
+        footer.addView(footHint, hintLp);
 
         footVersion = footLabel(appVersion(), 0f);
-        footVersion.setGravity(Gravity.END);
-        footer.addView(footVersion, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        footer.addView(footVersion, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         stationsPanel.addView(footer, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -949,7 +972,7 @@ public class MainActivity extends Activity {
     private TextView footLabel(String text, float letterSpacing) {
         TextView t = new TextView(this);
         t.setText(text);
-        t.setTextSize(7);
+        t.setTextSize(10);
         t.setTypeface(Typeface.MONOSPACE);
         t.setTextColor(Colors.withAlpha(Colors.MUTED, 150));
         if (letterSpacing > 0) t.setLetterSpacing(letterSpacing);
@@ -1056,7 +1079,7 @@ public class MainActivity extends Activity {
         // one vertical line whether or not the row beside it says anything —
         // which a fixed-width status column with the lamp inside it would not.
         TextView status = new TextView(this);
-        status.setTextSize(8);
+        status.setTextSize(10);
         status.setTypeface(Typeface.MONOSPACE);
         status.setLetterSpacing(0.2f);
         status.setGravity(Gravity.END);
@@ -1640,6 +1663,7 @@ public class MainActivity extends Activity {
 
     /** Tuned, and the station answered. */
     private void showNowPlaying(String base, NowPlaying np) {
+        controls.track(np.title, np.artist, np.album.isEmpty() ? currentStationName() : np.album);
         npTrackForUrl = currentUrl;   // a gap after this keeps it on screen
         npLabel.setText("NOW PLAYING");
         nowPlayingText.setText(np.title);
@@ -1712,6 +1736,7 @@ public class MainActivity extends Activity {
     }
 
     private void setCover(android.graphics.Bitmap bmp) {
+        controls.art(bmp);
         if (bmp == null) {
             shownCoverId = null;
             npArt.setImageDrawable(null);
@@ -1749,6 +1774,7 @@ public class MainActivity extends Activity {
             ui.post(() -> {
                 if (!subsonicId.equals(shownCoverId)) return; // a later track won
                 npArt.setImageBitmap(out);            // null clears it
+                controls.art(out);
                 if (stripArt != null) stripArt.setImageBitmap(out);
             });
         });
@@ -1933,10 +1959,42 @@ public class MainActivity extends Activity {
         // before it could ever elapse, and the sleep timer never fired at
         // all. Leaving the app on the picker is exactly what someone
         // falling asleep to the radio does.
-        if (playing && !audioLive) armSleepTimer();
-        else if (!playing) cancelSleepTimer();
+        if (playing && !audioLive) {
+            armSleepTimer();
+            ui.removeCallbacks(sessionPoll);
+            ui.postDelayed(sessionPoll, 1500);
+        } else if (!playing) cancelSleepTimer();
         audioLive = playing;
+        if (controls != null) controls.playing(playing, currentUrl != null);
     }
+
+    /**
+     * Keeps the system's now-playing card current while the picker isn't
+     * doing it: in the player, and with the app in the background. Ends
+     * itself once audio stops or the picker's own poll takes over.
+     */
+    private final Runnable sessionPoll = new Runnable() {
+        @Override
+        public void run() {
+            if (!audioLive || currentUrl == null || (stationsVisible() && !inBackground)) return;
+            final String stationUrl = currentUrl;
+            final String base = currentUrl.endsWith("/") ? currentUrl : currentUrl + "/";
+            offThread(() -> {
+                NowPlaying np = readNowPlaying(base);
+                ui.post(() -> {
+                    if (np == null || !stationUrl.equals(currentUrl)) return;
+                    if (np.hasTrack) {
+                        controls.track(np.title, np.artist,
+                                np.album.isEmpty() ? currentStationName() : np.album);
+                        loadCover(base, np.coverId);
+                    } else {
+                        controls.track(currentStationName(), "", "");
+                    }
+                });
+            });
+            ui.postDelayed(this, 15_000);
+        }
+    };
 
     /* ------------------------------------------------------------------ */
     /* Station list state                                                  */
@@ -1999,6 +2057,8 @@ public class MainActivity extends Activity {
         store.rememberLast(st.url);
         stationsPanel.setVisibility(View.GONE);
         ui.removeCallbacks(nowPlayingPoll);
+        ui.removeCallbacks(sessionPoll);
+        ui.postDelayed(sessionPoll, 1500); // the picker's poll no longer feeds the card
         boolean wasLoaded = pageLoaded; // captured before the reload clears it
         pageLoaded = false;
         if (!st.url.equals(currentUrl) || loadFailed) {
@@ -2283,16 +2343,19 @@ public class MainActivity extends Activity {
     /**
      * Open a field for typing — the explicit OK press the keyboard gate wants.
      *
-     * SHOW_IMPLICIT is advisory, and the framework is entitled to decline it.
-     * The case where it does decline is a window that is not in touch mode,
-     * which is every television driven by a remote — so on Fire TV the request
-     * was simply dropped and OK appeared to do nothing at all. That is the bug
-     * behind "the keyboard will not surface".
+     * The request is EXPLICIT (flags 0), because it is: the viewer pressed
+     * OK on the field. An implicit request is one the keyboard itself may
+     * turn down, and Fire TV's does — InputMethodService.onShowInputRequested
+     * refuses an implicit show whenever it would run fullscreen, which the
+     * Fire keyboard does on a landscape screen. Worse, showSoftInput still
+     * returns true in that case (the system accepted the request; only the
+     * keyboard declined it), so the old SHOW_IMPLICIT call reported success,
+     * the fallback below never ran, and OK did nothing. Seen on a Fire TV
+     * Stick 4K, Fire OS 6.7: input service mInputShown=true, keyboard
+     * mShowInputRequested=false, no keyboard window at all.
      *
-     * So: ask after the focus change has actually landed, take the answer
-     * seriously, and if it is no, ask again in the form that cannot be refused.
-     * toggleSoftInput would hide an open keyboard, which is why it is only
-     * reached when showSoftInput has just told us there isn't one.
+     * toggleSoftInput stays as the last resort for a false return; it would
+     * hide an open keyboard, so it is only reached when there isn't one.
      */
     private void activateField(final EditText e) {
         // The field already holds focus: the key listener below only fires on
@@ -2314,7 +2377,7 @@ public class MainActivity extends Activity {
                     (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
             if (imm == null) return;
             imm.restartInput(e);
-            if (!imm.showSoftInput(e, InputMethodManager.SHOW_IMPLICIT)) {
+            if (!imm.showSoftInput(e, 0)) {
                 imm.toggleSoftInput(InputMethodManager.SHOW_FORCED, 0);
             }
         });
@@ -2638,7 +2701,11 @@ public class MainActivity extends Activity {
             if (imm == null || web == null) return;
             web.requestFocus();
             imm.restartInput(web); // re-read the field now that it accepts input
-            imm.showSoftInput(web, InputMethodManager.SHOW_IMPLICIT);
+            // Explicit, for the reason given on activateField: Fire TV's
+            // keyboard declines an implicit request while reporting success.
+            if (!imm.showSoftInput(web, 0)) {
+                imm.toggleSoftInput(InputMethodManager.SHOW_FORCED, 0);
+            }
         });
     }
 
@@ -3062,11 +3129,16 @@ public class MainActivity extends Activity {
         // forever. (Audio, if playing, carries on in the WebView.)
         ui.removeCallbacks(nowPlayingPoll);
         ui.removeCallbacks(palettePoll);
+        // ...but a stream left playing still feeds the system's now-playing card.
+        inBackground = true;
+        ui.removeCallbacks(sessionPoll);
+        if (audioLive) ui.post(sessionPoll);
     }
 
     @Override
     protected void onRestart() {
         super.onRestart();
+        inBackground = false;
         if (pageLoaded && currentUrl != null) {
             ui.removeCallbacks(palettePoll);
             ui.post(palettePoll);
@@ -3097,6 +3169,7 @@ public class MainActivity extends Activity {
         // several of them reach for a WebView that is about to stop existing.
         ui.removeCallbacksAndMessages(null);
         if (updates != null) updates.onDestroy();
+        if (controls != null) controls.release();
         net.shutdownNow(); // in-flight polls have nothing left to report to
         cancelSleepTimer();
         if (onAirPulse != null) onAirPulse.cancel();
