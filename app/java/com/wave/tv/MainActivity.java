@@ -90,8 +90,9 @@ public class MainActivity extends Activity {
     private android.widget.Button playButton;
     private android.widget.Button addChip;
     private android.widget.Button settingsChip;
-    private android.widget.Button themeChip, sleepChip;
+    private android.widget.Button themeChip, sleepChip, showsChip;
     private ThemeGlyph themeGlyph;
+    private TextView headerCaption;
     /** What an icon button says once the remote is on it. */
     private interface ChipLabel { String text(); }
     private final java.util.Map<android.widget.Button, ChipLabel> chipLabels = new java.util.HashMap<>();
@@ -553,10 +554,8 @@ public class MainActivity extends Activity {
         stationsPanel.setBackgroundColor(Colors.BG);
         stationsPanel.setPadding(dp(60), dp(30), dp(60), dp(22));
 
-        // Masthead: wordmark on the left; on the right only what is news or a
-        // door. The theme, NP and sleep chips that used to crowd it live in
-        // Settings now — a row of five codes was a lot to decode from a sofa,
-        // and NP said what it was only by how faded it looked.
+        // Masthead: wordmark on the left; on the right a row of icons, the
+        // focused one named in words beside them.
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
@@ -570,6 +569,20 @@ public class MainActivity extends Activity {
         header.addView(titleView, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        // What the icon under the remote does, written out beside the icons.
+        // The buttons themselves never change size, so nothing in the row
+        // shifts as the remote moves along it.
+        headerCaption = new TextView(this);
+        headerCaption.setTextSize(11);
+        headerCaption.setLetterSpacing(0.16f);
+        headerCaption.setTypeface(Typeface.MONOSPACE);
+        headerCaption.setSingleLine(true);
+        headerCaption.setGravity(Gravity.END);
+        LinearLayout.LayoutParams captionLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        captionLp.rightMargin = dp(16);
+        header.addView(headerCaption, captionLp);
+
         updateChip = buildChip("UPDATE READY", v -> updates.offerKnown());
         updateDot = new GradientDrawable();
         updateDot.setShape(GradientDrawable.OVAL);
@@ -579,15 +592,18 @@ public class MainActivity extends Activity {
         updateChip.setVisibility(View.GONE);
         header.addView(updateChip, headerChipLp());
 
-        // The masthead's controls rest as marks alone — +, the theme's sun /
-        // moon / broadcast, a clock, a gear — and the one under the remote
-        // opens out to say what it is ("+ ADD STATION", "THEME · DARK"), the
-        // way the TV's own top bar does. Nothing needs decoding: the words
-        // arrive the moment the remote does. Settings carries theme and sleep
-        // too, for whoever looks there first.
+        // The masthead's controls are marks — +, a calendar, the theme's sun /
+        // moon / broadcast, a clock, a gear — and the caption beside them says
+        // what the one under the remote is ("SHOWS & SCHEDULE",
+        // "THEME · DARK"), so nothing needs decoding. Settings carries theme
+        // and sleep too, for whoever looks there first.
         addChip = buildChip("", v -> showStationDialog(null));
         iconChip(addChip, new ThemeGlyph(dp(14), ThemeGlyph.PLUS), () -> "ADD STATION");
         header.addView(addChip, headerChipLp());
+
+        showsChip = buildChip("", v -> showShows());
+        iconChip(showsChip, new ThemeGlyph(dp(14), ThemeGlyph.CALENDAR), () -> "SHOWS & SCHEDULE");
+        header.addView(showsChip, headerChipLp());
 
         themeGlyph = new ThemeGlyph(dp(14));
         themeChip = buildChip("", v -> cycleTheme());
@@ -1267,6 +1283,7 @@ public class MainActivity extends Activity {
         stationsListView.setBackgroundColor(palette.bg);
 
         titleView.setTextColor(palette.ink);
+        if (headerCaption != null) headerCaption.setTextColor(palette.accentText);
         accentRule.setBackgroundColor(palette.accent);
         if (firstRunTitle != null) {
             firstRunTitle.setTextColor(palette.ink);
@@ -1343,6 +1360,7 @@ public class MainActivity extends Activity {
             applyPalette();
             applyPaletteToRows();
             if (settingsVisible()) showSettings(null); // repaint its text too
+            if (showsVisible()) repaintShows();
             return;
         }
         if (paletteAnim != null) paletteAnim.cancel();
@@ -1376,6 +1394,7 @@ public class MainActivity extends Activity {
                 // Titles and rules on the settings page are drawn once; redraw
                 // it in the settled colours, keeping the remote where it was.
                 if (settingsVisible()) showSettings(null);
+                if (showsVisible()) repaintShows();
             }
         });
         paletteAnim.start();
@@ -1501,6 +1520,8 @@ public class MainActivity extends Activity {
         String title, artist, album, year, coverId, show, bitrate;
         /** The name in `show` is the DJ's, not a programme's: "with Dalia". */
         boolean showIsDj;
+        /** The programme on air by the station's own account, or empty. */
+        String activeShow = "";
     }
 
     /**
@@ -1622,6 +1643,7 @@ public class MainActivity extends Activity {
             // no DJ named never appeared.
             JSONObject show = o.optJSONObject("activeShow");
             if (show == null) show = o.optJSONObject("show");
+            if (show != null) np.activeShow = show.optString("name", "");
             if (dj != null) np.show = dj.optString("name", "");
             np.showIsDj = np.show != null && !np.show.isEmpty();
             if (!np.showIsDj && show != null) np.show = show.optString("name", "");
@@ -1733,6 +1755,7 @@ public class MainActivity extends Activity {
 
     /** Tuned, and the station answered. */
     private void showNowPlaying(String base, NowPlaying np) {
+        lastActiveShow = np.activeShow == null ? "" : np.activeShow;
         controls.track(np.title, np.artist, np.album.isEmpty() ? currentStationName() : np.album);
         npTrackForUrl = currentUrl;   // a gap after this keeps it on screen
         npLabel.setText("NOW PLAYING");
@@ -2711,6 +2734,22 @@ public class MainActivity extends Activity {
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (showsVisible()) {
+            switch (keyCode) {
+                case KeyEvent.KEYCODE_BACK:
+                case KeyEvent.KEYCODE_MENU:
+                    hideShows();
+                    return true;
+                case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+                case KeyEvent.KEYCODE_MEDIA_PLAY:
+                case KeyEvent.KEYCODE_MEDIA_PAUSE:
+                    if (keyAsksForCurrentState(keyCode) || currentUrl == null) return true;
+                    togglePlayFromList();
+                    return true;
+                default:
+                    return super.onKeyDown(keyCode, event);
+            }
+        }
         if (settingsVisible()) {
             switch (keyCode) {
                 case KeyEvent.KEYCODE_BACK:
@@ -3039,6 +3078,483 @@ public class MainActivity extends Activity {
     }
 
     /* ------------------------------------------------------------------ */
+    /* Shows & schedule                                                    */
+    /* ------------------------------------------------------------------ */
+
+    private String lastActiveShow = "";
+    private FrameLayout showsPanel;
+    private String showsBase;
+    private Schedule showsData;
+    private long showsFetchedAt;
+    private int showsPicked;
+    private TextView showsKicker, showsTitle, showsSubtitle, showsTopic,
+            showsHostLabel, showsHostName, showsHostTagline, showsHostBio, showsHostInitial, showsNote;
+    private android.widget.ImageView showsHostAvatar;
+    private LinearLayout showsHostRow, showsList;
+    private final java.util.Map<String, android.graphics.Bitmap> avatarCache = new java.util.HashMap<>();
+    private static final long SHOWS_FRESH_MS = 5 * 60 * 1000;
+
+    private boolean showsVisible() {
+        return showsPanel != null && showsPanel.getVisibility() == View.VISIBLE;
+    }
+
+    /** The station the show page is about: the one tuned, else the last one played. */
+    private String showsStationUrl() {
+        if (currentUrl != null) return currentUrl;
+        String last = lastStationUrl();
+        if (last != null && indexOfUrl(last) >= 0) return last;
+        return stations.isEmpty() ? null : stations.get(0).url;
+    }
+
+    private String stationNameFor(String url) {
+        for (Station st : stations) if (st.url.equals(url)) return st.name;
+        return "";
+    }
+
+    /**
+     * The show page: what is on, who is hosting, and what follows today and
+     * tomorrow, from the station's published schedule. Wave TV's own screen,
+     * like Settings — the station's player page is not touched.
+     */
+    private void showShows() {
+        String url = showsStationUrl();
+        String base = url == null ? null : (url.endsWith("/") ? url : url + "/");
+        boolean fresh = base != null && base.equals(showsBase) && showsData != null
+                && android.os.SystemClock.elapsedRealtime() - showsFetchedAt < SHOWS_FRESH_MS;
+        if (!fresh) showsData = null;
+        showsPicked = 0; // always open on what is on air
+        showsBase = base;
+        buildShowsPage(url);
+        if (base == null) {
+            showsNote("Add a station first, and its shows will be listed here.");
+        } else if (fresh) {
+            fillShows();
+        } else {
+            showsNote("Reading the schedule…");
+            final String b = base;
+            final String active = url.equals(currentUrl) ? lastActiveShow : null;
+            offThread(() -> {
+                Schedule sch = null;
+                HttpURLConnection c = null;
+                try {
+                    c = Http.open(b, "api/schedule", 6000, store.savedAuth(b));
+                    String body;
+                    try (InputStream in = c.getInputStream()) {
+                        body = Http.readTextCapped(in, Http.MAX_JSON_CHARS);
+                    }
+                    sch = Schedule.parse(body, active, System.currentTimeMillis());
+                } catch (Exception ignored) {
+                } finally { Http.close(c); }
+                final Schedule got = sch;
+                ui.post(() -> {
+                    if (!showsVisible() || !b.equals(showsBase)) return;
+                    if (got == null || got.blocks.isEmpty()) {
+                        showsNote("This station doesn't publish a schedule.");
+                        return;
+                    }
+                    showsData = got;
+                    showsFetchedAt = android.os.SystemClock.elapsedRealtime();
+                    fillShows();
+                });
+            });
+        }
+    }
+
+    /** Redraw in new colours (a theme change), keeping the show the remote is on. */
+    private void repaintShows() {
+        if (!showsVisible()) return;
+        buildShowsPage(showsStationUrl());
+        if (showsData != null) fillShows();
+        else showsNote(showsNote != null ? showsNote.getText().toString() : "");
+    }
+
+    private void hideShows() {
+        if (showsPanel == null) return;
+        root.removeView(showsPanel);
+        showsPanel = null;
+        showsList = null;
+        stationsPanel.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+        showsChip.requestFocus();
+    }
+
+    private TextView showsText(float sp, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setTextSize(sp);
+        t.setTextColor(color);
+        t.setTypeface(Typeface.create(Typeface.MONOSPACE, bold ? Typeface.BOLD : Typeface.NORMAL));
+        return t;
+    }
+
+    private void buildShowsPage(String url) {
+        if (showsPanel != null) root.removeView(showsPanel);
+        showsPanel = new FrameLayout(this);
+        showsPanel.setBackgroundColor(palette.bg);
+        showsPanel.setClickable(true);
+
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setPadding(dp(60), dp(30), dp(60), dp(20));
+        showsPanel.addView(page, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.BOTTOM);
+        TextView word = showsText(29, palette.ink, true);
+        word.setText("WAVE TV");
+        word.setLetterSpacing(0.06f);
+        header.addView(word);
+        String name = url == null ? "" : stationNameFor(url);
+        TextView slash = showsText(15, palette.muted, false);
+        slash.setText("  /  " + (name.isEmpty() ? "SHOWS" : name.toUpperCase(Locale.US)));
+        slash.setLetterSpacing(0.16f);
+        slash.setSingleLine(true);
+        slash.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        slash.setPadding(0, 0, 0, dp(5));
+        header.addView(slash);
+        LinearLayout.LayoutParams headerLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        headerLp.bottomMargin = dp(14);
+        page.addView(header, headerLp);
+
+        View rule = new View(this);
+        rule.setBackgroundColor(palette.accent);
+        page.addView(rule, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(2)));
+        View hair = new View(this);
+        hair.setBackgroundColor(Colors.withAlpha(palette.ink, 45));
+        LinearLayout.LayoutParams hairLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        hairLp.topMargin = dp(3);
+        page.addView(hair, hairLp);
+
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.HORIZONTAL);
+        body.setPadding(0, dp(18), 0, dp(10));
+        page.addView(body, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // Left: the show the remote is on, and its host.
+        LinearLayout detail = new LinearLayout(this);
+        detail.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams detailLp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+        detailLp.rightMargin = dp(36);
+        body.addView(detail, detailLp);
+
+        showsKicker = showsText(11, palette.accentText, false);
+        showsKicker.setLetterSpacing(0.18f);
+        detail.addView(showsKicker);
+        showsTitle = showsText(24, palette.ink, true);
+        showsTitle.setPadding(0, dp(6), 0, 0);
+        showsTitle.setMaxLines(2);
+        showsTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        detail.addView(showsTitle);
+        showsSubtitle = showsText(14, palette.muted, false);
+        showsSubtitle.setPadding(0, dp(3), 0, 0);
+        showsSubtitle.setSingleLine(true);
+        showsSubtitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        detail.addView(showsSubtitle);
+        showsTopic = showsText(13, palette.ink, false);
+        showsTopic.setPadding(0, dp(10), 0, 0);
+        showsTopic.setLineSpacing(0, 1.3f);
+        showsTopic.setMaxLines(5);
+        showsTopic.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        detail.addView(showsTopic);
+        showsNote = showsText(14, palette.muted, false);
+        showsNote.setPadding(0, dp(10), 0, 0);
+        showsNote.setVisibility(View.GONE);
+        detail.addView(showsNote);
+
+        showsHostRow = new LinearLayout(this);
+        showsHostRow.setOrientation(LinearLayout.HORIZONTAL);
+        showsHostRow.setPadding(0, dp(14), 0, 0);
+        LinearLayout.LayoutParams hostLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hostLp.topMargin = dp(14);
+        View hostRule = new View(this);
+        hostRule.setBackgroundColor(Colors.withAlpha(palette.ink, 35));
+        LinearLayout hostBox = new LinearLayout(this);
+        hostBox.setOrientation(LinearLayout.VERTICAL);
+        hostBox.addView(hostRule, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+        hostBox.addView(showsHostRow);
+        detail.addView(hostBox, hostLp);
+
+        // A round portrait, or the host's initial while it loads or if there is none.
+        FrameLayout portrait = new FrameLayout(this);
+        GradientDrawable disc = new GradientDrawable();
+        disc.setShape(GradientDrawable.OVAL);
+        disc.setColor(Colors.blend(palette.bg, palette.accent, 0.28f));
+        portrait.setBackground(disc);
+        portrait.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override
+            public void getOutline(View v, android.graphics.Outline o) {
+                o.setOval(0, 0, v.getWidth(), v.getHeight());
+            }
+        });
+        portrait.setClipToOutline(true);
+        showsHostInitial = showsText(26, palette.ink, true);
+        showsHostInitial.setGravity(Gravity.CENTER);
+        portrait.addView(showsHostInitial, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        showsHostAvatar = new android.widget.ImageView(this);
+        showsHostAvatar.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+        portrait.addView(showsHostAvatar, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        LinearLayout.LayoutParams portraitLp = new LinearLayout.LayoutParams(dp(68), dp(68));
+        portraitLp.rightMargin = dp(16);
+        showsHostRow.addView(portrait, portraitLp);
+
+        LinearLayout hostWords = new LinearLayout(this);
+        hostWords.setOrientation(LinearLayout.VERTICAL);
+        showsHostRow.addView(hostWords, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        showsHostLabel = showsText(10, palette.muted, false);
+        showsHostLabel.setLetterSpacing(0.18f);
+        showsHostLabel.setText("YOUR HOST");
+        hostWords.addView(showsHostLabel);
+        showsHostName = showsText(18, palette.ink, true);
+        showsHostName.setPadding(0, dp(3), 0, 0);
+        hostWords.addView(showsHostName);
+        showsHostTagline = showsText(12, palette.muted, false);
+        showsHostTagline.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.ITALIC));
+        showsHostTagline.setPadding(0, dp(3), 0, 0);
+        hostWords.addView(showsHostTagline);
+        showsHostBio = showsText(12, Colors.blend(palette.ink, palette.muted, 0.35f), false);
+        showsHostBio.setPadding(0, dp(6), 0, 0);
+        showsHostBio.setLineSpacing(0, 1.3f);
+        showsHostBio.setMaxLines(3);
+        showsHostBio.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        hostWords.addView(showsHostBio);
+        showsHostRow.setVisibility(View.GONE);
+
+        // Right: what is on and what follows. The remote moves down it; the
+        // left side follows the show it is on.
+        LinearLayout side = new LinearLayout(this);
+        side.setOrientation(LinearLayout.VERTICAL);
+        body.addView(side, new LinearLayout.LayoutParams(dp(300),
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        TextView sideLabel = showsText(11, palette.muted, false);
+        sideLabel.setLetterSpacing(0.18f);
+        sideLabel.setText("TODAY AND TOMORROW");
+        side.addView(sideLabel);
+        View sideRule = new View(this);
+        sideRule.setBackgroundColor(Colors.withAlpha(palette.ink, 35));
+        LinearLayout.LayoutParams sideRuleLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        sideRuleLp.topMargin = dp(7);
+        sideRuleLp.bottomMargin = dp(6);
+        side.addView(sideRule, sideRuleLp);
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        showsList = new LinearLayout(this);
+        showsList.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(showsList);
+        side.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        LinearLayout foot = new LinearLayout(this);
+        foot.setOrientation(LinearLayout.HORIZONTAL);
+        View footRule = new View(this);
+        footRule.setBackgroundColor(Colors.withAlpha(palette.ink, 35));
+        page.addView(footRule, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+        TextView keys = showsText(10, palette.muted, false);
+        keys.setLetterSpacing(0.12f);
+        keys.setText("▲ ▼  SCHEDULE");
+        foot.addView(keys, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView back = showsText(10, palette.muted, false);
+        back.setLetterSpacing(0.12f);
+        back.setText("BACK HOME");
+        foot.addView(back);
+        LinearLayout.LayoutParams footLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        footLp.topMargin = dp(10);
+        page.addView(foot, footLp);
+
+        root.addView(showsPanel, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        stationsPanel.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        // Something must hold focus while the schedule loads, or the remote's
+        // keys would go nowhere; the panel itself takes it until rows arrive.
+        showsPanel.setFocusable(true);
+        showsPanel.requestFocus();
+    }
+
+    /** A message in place of the schedule: loading, none published, no station. */
+    private void showsNote(String text) {
+        if (showsNote == null) return;
+        showsKicker.setText("");
+        showsTitle.setText("");
+        showsSubtitle.setText("");
+        showsTopic.setText("");
+        showsHostRow.setVisibility(View.GONE);
+        showsNote.setText(text);
+        showsNote.setVisibility(View.VISIBLE);
+    }
+
+    private void fillShows() {
+        if (showsList == null || showsData == null) return;
+        showsNote.setVisibility(View.GONE);
+        showsList.removeAllViews();
+        View pick = null;
+        for (int i = 0; i < showsData.blocks.size(); i++) {
+            View row = scheduleRow(showsData.blocks.get(i), i);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.bottomMargin = dp(4);
+            showsList.addView(row, lp);
+            if (i == showsPicked) pick = row;
+        }
+        if (pick == null && showsList.getChildCount() > 0) pick = showsList.getChildAt(0);
+        showsPanel.setFocusable(false);
+        if (pick != null) pick.requestFocus();
+        showBlockDetail(Math.min(showsPicked, showsData.blocks.size() - 1));
+    }
+
+    private View scheduleRow(final Schedule.Block b, final int index) {
+        final LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setFocusable(true);
+        row.setClickable(true);
+        row.setPadding(dp(10), dp(7), dp(10), dp(7));
+        final GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(4));
+        row.setBackground(bg);
+
+        TextView when = showsText(11, b.onAir ? palette.accentText : palette.muted, false);
+        when.setLetterSpacing(0.06f);
+        when.setText(b.onAir ? "ON AIR" : blockTime(b.startMs, true));
+        when.setPadding(0, dp(2), 0, 0);
+        row.addView(when, new LinearLayout.LayoutParams(dp(74),
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout words = new LinearLayout(this);
+        words.setOrientation(LinearLayout.VERTICAL);
+        final TextView name = showsText(13, palette.ink, true);
+        name.setText(b.show.title());
+        name.setSingleLine(true);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        words.addView(name);
+        if (b.show.host != null && !b.show.host.name.isEmpty()) {
+            TextView with = showsText(11, palette.muted, false);
+            with.setText("with " + b.show.host.name);
+            with.setSingleLine(true);
+            with.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            words.addView(with);
+        }
+        row.addView(words, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final int rest = b.onAir ? Colors.blend(palette.bg, palette.ink, 0.07f) : Color.TRANSPARENT;
+        bg.setColor(rest);
+        row.setOnFocusChangeListener((v, has) -> {
+            if (has) {
+                bg.setColor(Colors.blend(palette.bg, palette.accent, 0.22f));
+                bg.setStroke(dp(3), palette.accent);
+                showsPicked = index;
+                showBlockDetail(index);
+            } else {
+                bg.setColor(rest);
+                bg.setStroke(0, Color.TRANSPARENT);
+            }
+        });
+        row.setOnClickListener(v -> showBlockDetail(index));
+        return row;
+    }
+
+    /** "11 PM", or "MON 6 AM" for a show on another day than today. */
+    private String blockTime(long ms, boolean withDay) {
+        java.util.Calendar now = java.util.Calendar.getInstance();
+        java.util.Calendar at = java.util.Calendar.getInstance();
+        at.setTimeInMillis(ms);
+        String time = android.text.format.DateFormat.is24HourFormat(this)
+                ? new java.text.SimpleDateFormat("HH:mm", Locale.getDefault()).format(at.getTime())
+                : new java.text.SimpleDateFormat(at.get(java.util.Calendar.MINUTE) == 0 ? "h a" : "h:mm a",
+                        Locale.getDefault()).format(at.getTime());
+        boolean otherDay = at.get(java.util.Calendar.DAY_OF_YEAR) != now.get(java.util.Calendar.DAY_OF_YEAR)
+                || at.get(java.util.Calendar.YEAR) != now.get(java.util.Calendar.YEAR);
+        if (withDay && otherDay) {
+            time = new java.text.SimpleDateFormat("EEE", Locale.getDefault()).format(at.getTime()) + " " + time;
+        }
+        return time.toUpperCase(Locale.getDefault());
+    }
+
+    private void showBlockDetail(int index) {
+        if (showsData == null || index < 0 || index >= showsData.blocks.size()) return;
+        Schedule.Block b = showsData.blocks.get(index);
+        Schedule.Show s = b.show;
+        showsKicker.setText(b.onAir
+                ? "ON AIR NOW  ·  UNTIL " + blockTime(b.endMs, false)
+                : blockTime(b.startMs, true) + "  –  " + blockTime(b.endMs, false));
+        showsTitle.setText(s.title());
+        showsSubtitle.setText(s.subtitle());
+        showsSubtitle.setVisibility(s.subtitle().isEmpty() ? View.GONE : View.VISIBLE);
+        showsTopic.setText(s.topic);
+        showsTopic.setVisibility(s.topic.isEmpty() ? View.GONE : View.VISIBLE);
+
+        final Schedule.Host h = s.host;
+        if (h == null || h.name.isEmpty()) {
+            showsHostRow.setVisibility(View.GONE);
+            return;
+        }
+        showsHostRow.setVisibility(View.VISIBLE);
+        showsHostLabel.setText(b.onAir ? "YOUR HOST" : "HOSTED BY");
+        showsHostName.setText(h.name);
+        showsHostTagline.setText(h.tagline.isEmpty() ? "" : "“" + h.tagline + "”");
+        showsHostTagline.setVisibility(h.tagline.isEmpty() ? View.GONE : View.VISIBLE);
+        showsHostBio.setText(h.bio);
+        showsHostBio.setVisibility(h.bio.isEmpty() ? View.GONE : View.VISIBLE);
+        showsHostInitial.setText(h.name.substring(0, 1).toUpperCase(Locale.getDefault()));
+        showsHostAvatar.setImageBitmap(null);
+        if (h.avatarPath == null || showsBase == null) return;
+        final String key = showsBase + h.avatarPath;
+        if (avatarCache.containsKey(key)) {
+            showsHostAvatar.setImageBitmap(avatarCache.get(key));
+            return;
+        }
+        final String base = showsBase;
+        final int px = dp(68);
+        offThread(() -> {
+            // Subwave lists portraits as /persona-avatar/<id> but serves them
+            // under /api; the listed path is the fallback, for a station that
+            // serves it as written.
+            android.graphics.Bitmap bmp = null;
+            String[] tries = h.avatarPath.startsWith("api/")
+                    ? new String[]{h.avatarPath}
+                    : new String[]{"api/" + h.avatarPath, h.avatarPath};
+            for (String path : tries) {
+                HttpURLConnection c = null;
+                try {
+                    c = Http.open(base, path, 5000, store.savedAuth(base));
+                    if (c.getResponseCode() != 200) continue;
+                    String type = c.getContentType();
+                    if (type != null && !type.startsWith("image/")) continue;
+                    byte[] data;
+                    try (InputStream in = c.getInputStream()) {
+                        data = Http.readBytesCapped(in, Http.MAX_COVER_BYTES);
+                    }
+                    if (data != null) bmp = Http.decodeCover(data, px);
+                } catch (Exception ignored) {
+                } finally { Http.close(c); }
+                if (bmp != null) break;
+            }
+            final android.graphics.Bitmap out = bmp;
+            ui.post(() -> {
+                // Remembered even when missing, so a host with no portrait
+                // isn't asked for again on every pass down the list.
+                if (avatarCache.size() > 40) avatarCache.clear();
+                avatarCache.put(key, out);
+                if (!showsVisible() || showsHostName == null
+                        || !h.name.contentEquals(showsHostName.getText())) return;
+                showsHostAvatar.setImageBitmap(out);
+            });
+        });
+    }
+
+    /* ------------------------------------------------------------------ */
     /* Settings                                                            */
     /* ------------------------------------------------------------------ */
 
@@ -3342,15 +3858,21 @@ public class MainActivity extends Activity {
         styleChip(b, b.hasFocus());
     }
 
-    /** Words while the remote is on the button, the mark alone otherwise. */
+    /**
+     * An icon button is its mark alone; while the remote is on it, its name
+     * is written in the masthead's caption beside the row.
+     */
     private void labelChip(android.widget.Button b) {
         ChipLabel l = chipLabels.get(b);
         if (l == null) return;
         String words = l.text();
-        boolean open = b.hasFocus();
-        b.setText(open ? words : "");
-        b.setCompoundDrawablePadding(open ? dp(8) : 0);
+        b.setText("");
+        b.setCompoundDrawablePadding(0);
         b.setContentDescription(words);
+        if (headerCaption == null) return;
+        headerCaption.setTextColor(palette.accentText);
+        if (b.hasFocus()) headerCaption.setText(words);
+        else if (words.contentEquals(headerCaption.getText())) headerCaption.setText("");
     }
 
     private void refreshThemeChip() {

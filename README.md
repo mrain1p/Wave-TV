@@ -101,11 +101,17 @@ page.
 - Opening the app starts the last station playing behind the list, the way a
   radio does when it's switched on (Settings › *When Wave TV opens* turns this
   off).
-- The masthead's buttons are marks — + to add a station, the theme's sun /
-  moon / broadcast, a clock for the sleep timer, a gear for Settings — and the
-  one under the remote opens out to say what it is. The theme button steps
+- The masthead's buttons are marks — + to add a station, a calendar for
+  shows and schedule, the theme's sun / moon / broadcast, a clock for the
+  sleep timer, a gear for Settings — and the masthead spells out the name of
+  the one under the remote beside them. The theme button steps
   through Light, Dark and Station, the last tinting the screen with the
   colours of whatever is on air.
+- The calendar opens the station's **shows and schedule**: what is on air and
+  until when, its write-up, the host with their portrait, tagline and bio, and
+  the shows to come today and tomorrow. Move down the list and the page
+  follows. It's read from the station's own published schedule; a station
+  that publishes none just says so.
 - **Settings** (or the Menu button) holds the theme and sleep timer too, plus what happens
   on launch, updates and privacy.
 - Addresses are deliberately not rendered on this screen, so a photograph of a
@@ -278,6 +284,7 @@ from this repository, as are the keystore and the built APK.
 | `app/java/com/wave/tv/MediaControls.java` | The media session: the TV's own play/pause, voice commands and now-playing card |
 | `app/java/com/wave/tv/Updates.java` | Finding a newer release on GitHub and checking the download against its checksum |
 | `app/java/com/wave/tv/UpdateFlow.java` | Offering, downloading and installing an update (GitHub copy only) |
+| `app/java/com/wave/tv/Schedule.java` | Reading a station's published schedule: shows, hosts, and what is on from now on |
 | `app/java/com/wave/tv/ThemeGlyph.java` | The marks on the home screen buttons: sun / moon / broadcast for the theme, a clock for sleep, a gear for settings |
 | `app/java/com/wave/tv/LevelMeter.java` | The five-bar meter beside the transport |
 | `app/java/com/wave/tv/Station.java` | One entry in the picker: a name and an address |

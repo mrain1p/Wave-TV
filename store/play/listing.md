@@ -37,6 +37,7 @@ THE PICKER
 • Now-playing at a glance: cover art, track, artist, album, and the show or DJ on air
 • A level meter that moves only while sound is actually playing, so you can see a stalled stream
 • Light, Dark, or Station theme, one button on the home screen — the last repaints the screen in the colours of whatever is on air
+• Shows & schedule: what is on air, who is hosting — portrait, tagline and bio — and what follows today and tomorrow, from the station's published schedule
 • Each station shows its state: the song that is on, or that it isn't answering
 • Opens straight into the last station, as a radio does — or waits for you, your choice
 

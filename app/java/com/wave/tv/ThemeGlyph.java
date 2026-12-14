@@ -11,14 +11,15 @@ import android.graphics.drawable.Drawable;
 
 /**
  * The marks on the home screen's buttons — the theme's sun / moon / broadcast,
- * the sleep timer's clock, the settings gear and add-a-station's plus — drawn
+ * the sleep timer's clock, the schedule's calendar, the settings gear and
+ * add-a-station's plus — drawn
  * flat and tinted with the button's text. They were system emoji once, which
  * arrive full-colour in someone else's drawing style and were the only such
  * objects on a screen of monochrome type. The button under the remote spells
  * out its name beside its mark.
  */
 class ThemeGlyph extends Drawable {
-    static final int SUN = 0, MOON = 1, STATION = 2, CLOCK = 3, GEAR = 4, PLUS = 5;
+    static final int SUN = 0, MOON = 1, STATION = 2, CLOCK = 3, GEAR = 4, PLUS = 5, CALENDAR = 6;
     private final Paint p =
             new Paint(Paint.ANTI_ALIAS_FLAG);
     private final int size;
@@ -72,6 +73,18 @@ class ThemeGlyph extends Drawable {
             full.op(bite, Path.Op.DIFFERENCE);
             p.setStyle(Paint.Style.FILL);
             c.drawPath(full, p);
+        } else if (kind == CALENDAR) {
+            // Shows & schedule: a page of a calendar, two rings and a rule.
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(Math.max(1f, u * 0.15f));
+            RectF page = new RectF(cx - u * 0.8f, cy - u * 0.62f, cx + u * 0.8f, cy + u * 0.82f);
+            c.drawRoundRect(page, u * 0.14f, u * 0.14f, p);
+            c.drawLine(cx - u * 0.8f, cy - u * 0.18f, cx + u * 0.8f, cy - u * 0.18f, p);
+            c.drawLine(cx - u * 0.38f, cy - u * 0.95f, cx - u * 0.38f, cy - u * 0.45f, p);
+            c.drawLine(cx + u * 0.38f, cy - u * 0.95f, cx + u * 0.38f, cy - u * 0.45f, p);
+            p.setStyle(Paint.Style.FILL);
+            c.drawCircle(cx - u * 0.35f, cy + u * 0.3f, u * 0.12f, p);
+            c.drawCircle(cx + u * 0.05f, cy + u * 0.3f, u * 0.12f, p);
         } else if (kind == PLUS) {
             p.setStyle(Paint.Style.STROKE);
             p.setStrokeWidth(Math.max(1f, u * 0.17f));

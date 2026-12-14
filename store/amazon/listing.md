@@ -89,6 +89,7 @@ https://github.com/mrain1p/Wave-TV
 - Ships empty: no catalogue, no directory, no search, no included stations
 - Native station picker driven entirely by the Fire TV remote
 - Now-playing panel: cover art, track, artist, album, and the show or DJ on air
+- Shows & schedule: the show on air, its host and bio, and what follows today and tomorrow
 - Opens into your last station, or waits for you — your choice in Settings
 - Full D-pad navigation of your server's own player, with a visible focus ring
 - Song requests by remote, including voice dictation; sleep timer one to six hours
