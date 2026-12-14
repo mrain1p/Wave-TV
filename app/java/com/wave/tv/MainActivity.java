@@ -3269,8 +3269,16 @@ public class MainActivity extends Activity {
         showsDetail = detail;
         LinearLayout.LayoutParams detailLp = new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.MATCH_PARENT, 1f);
-        detailLp.rightMargin = dp(32);
+        detailLp.rightMargin = dp(26);
         body.addView(detail, detailLp);
+
+        // A hairline down the page between the show and the schedule.
+        View divider = new View(this);
+        divider.setBackgroundColor(Colors.withAlpha(palette.ink, 35));
+        LinearLayout.LayoutParams dividerLp = new LinearLayout.LayoutParams(dp(1),
+                ViewGroup.LayoutParams.MATCH_PARENT);
+        dividerLp.rightMargin = dp(26);
+        body.addView(divider, dividerLp);
 
         showsKicker = showsText(11, palette.accentText, false);
         showsKicker.setLetterSpacing(0.18f);
