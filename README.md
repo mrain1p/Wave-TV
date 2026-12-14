@@ -110,7 +110,8 @@ page.
 - The calendar opens the station's **shows and schedule**: what is on air and
   until when, its write-up, the host with their portrait, tagline and bio, and
   the shows to come today and tomorrow. Move down the list and the page
-  follows. It's read from the station's own published schedule; a station
+  follows; OK on a show opens its whole write-up and the host's whole bio,
+  scrolled with the remote. It's read from the station's own published schedule; a station
   that publishes none just says so.
 - **Settings** (or the Menu button) holds the theme and sleep timer too, plus what happens
   on launch, updates and privacy.

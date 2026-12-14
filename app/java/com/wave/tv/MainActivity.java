@@ -2734,6 +2734,29 @@ public class MainActivity extends Activity {
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (showReaderVisible()) {
+            switch (keyCode) {
+                case KeyEvent.KEYCODE_BACK:
+                case KeyEvent.KEYCODE_MENU:
+                case KeyEvent.KEYCODE_DPAD_LEFT:
+                    closeShowReader(true);
+                    return true;
+                case KeyEvent.KEYCODE_DPAD_DOWN:
+                case KeyEvent.KEYCODE_PAGE_DOWN:
+                    if (showsReaderScroll != null) showsReaderScroll.smoothScrollBy(0, dp(140));
+                    return true;
+                case KeyEvent.KEYCODE_DPAD_UP:
+                case KeyEvent.KEYCODE_PAGE_UP:
+                    if (showsReaderScroll != null) showsReaderScroll.smoothScrollBy(0, -dp(140));
+                    return true;
+                case KeyEvent.KEYCODE_DPAD_RIGHT:
+                case KeyEvent.KEYCODE_DPAD_CENTER:
+                case KeyEvent.KEYCODE_ENTER:
+                    return true;
+                default:
+                    break;
+            }
+        }
         if (showsVisible()) {
             switch (keyCode) {
                 case KeyEvent.KEYCODE_BACK:
@@ -3090,7 +3113,9 @@ public class MainActivity extends Activity {
     private TextView showsKicker, showsTitle, showsSubtitle, showsTopic,
             showsHostLabel, showsHostName, showsHostTagline, showsHostBio, showsHostInitial, showsNote;
     private android.widget.ImageView showsHostAvatar;
-    private LinearLayout showsHostRow, showsList;
+    private LinearLayout showsHostRow, showsList, showsDetail, showsHostBox;
+    private FrameLayout showsReader;
+    private android.widget.ScrollView showsReaderScroll;
     private final java.util.Map<String, android.graphics.Bitmap> avatarCache = new java.util.HashMap<>();
     private static final long SHOWS_FRESH_MS = 5 * 60 * 1000;
 
@@ -3163,12 +3188,16 @@ public class MainActivity extends Activity {
     /** Redraw in new colours (a theme change), keeping the show the remote is on. */
     private void repaintShows() {
         if (!showsVisible()) return;
+        boolean reading = showReaderVisible();
+        closeShowReader(false);
         buildShowsPage(showsStationUrl());
         if (showsData != null) fillShows();
         else showsNote(showsNote != null ? showsNote.getText().toString() : "");
+        if (reading) openShowReader(showsPicked);
     }
 
     private void hideShows() {
+        closeShowReader(false);
         if (showsPanel == null) return;
         root.removeView(showsPanel);
         showsPanel = null;
@@ -3237,9 +3266,10 @@ public class MainActivity extends Activity {
         // Left: the show the remote is on, and its host.
         LinearLayout detail = new LinearLayout(this);
         detail.setOrientation(LinearLayout.VERTICAL);
+        showsDetail = detail;
         LinearLayout.LayoutParams detailLp = new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.MATCH_PARENT, 1f);
-        detailLp.rightMargin = dp(36);
+        detailLp.rightMargin = dp(32);
         body.addView(detail, detailLp);
 
         showsKicker = showsText(11, palette.accentText, false);
@@ -3258,7 +3288,6 @@ public class MainActivity extends Activity {
         showsTopic = showsText(13, palette.ink, false);
         showsTopic.setPadding(0, dp(10), 0, 0);
         showsTopic.setLineSpacing(0, 1.3f);
-        showsTopic.setMaxLines(5);
         showsTopic.setEllipsize(android.text.TextUtils.TruncateAt.END);
         detail.addView(showsTopic);
         showsNote = showsText(14, palette.muted, false);
@@ -3268,7 +3297,8 @@ public class MainActivity extends Activity {
 
         showsHostRow = new LinearLayout(this);
         showsHostRow.setOrientation(LinearLayout.HORIZONTAL);
-        showsHostRow.setPadding(0, dp(14), 0, 0);
+        showsHostRow.setGravity(Gravity.CENTER_VERTICAL);
+        showsHostRow.setPadding(0, dp(12), 0, 0);
         LinearLayout.LayoutParams hostLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         hostLp.topMargin = dp(14);
@@ -3276,6 +3306,7 @@ public class MainActivity extends Activity {
         hostRule.setBackgroundColor(Colors.withAlpha(palette.ink, 35));
         LinearLayout hostBox = new LinearLayout(this);
         hostBox.setOrientation(LinearLayout.VERTICAL);
+        showsHostBox = hostBox;
         hostBox.addView(hostRule, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
         hostBox.addView(showsHostRow);
@@ -3302,7 +3333,7 @@ public class MainActivity extends Activity {
         showsHostAvatar.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
         portrait.addView(showsHostAvatar, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        LinearLayout.LayoutParams portraitLp = new LinearLayout.LayoutParams(dp(68), dp(68));
+        LinearLayout.LayoutParams portraitLp = new LinearLayout.LayoutParams(dp(60), dp(60));
         portraitLp.rightMargin = dp(16);
         showsHostRow.addView(portrait, portraitLp);
 
@@ -3321,19 +3352,19 @@ public class MainActivity extends Activity {
         showsHostTagline.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.ITALIC));
         showsHostTagline.setPadding(0, dp(3), 0, 0);
         hostWords.addView(showsHostTagline);
+        // The bio runs the full width under the portrait, not beside it.
         showsHostBio = showsText(12, Colors.blend(palette.ink, palette.muted, 0.35f), false);
-        showsHostBio.setPadding(0, dp(6), 0, 0);
+        showsHostBio.setPadding(0, dp(9), 0, 0);
         showsHostBio.setLineSpacing(0, 1.3f);
-        showsHostBio.setMaxLines(3);
         showsHostBio.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        hostWords.addView(showsHostBio);
-        showsHostRow.setVisibility(View.GONE);
+        hostBox.addView(showsHostBio);
+        hostBox.setVisibility(View.GONE);
 
         // Right: what is on and what follows. The remote moves down it; the
         // left side follows the show it is on.
         LinearLayout side = new LinearLayout(this);
         side.setOrientation(LinearLayout.VERTICAL);
-        body.addView(side, new LinearLayout.LayoutParams(dp(300),
+        body.addView(side, new LinearLayout.LayoutParams(dp(268),
                 ViewGroup.LayoutParams.MATCH_PARENT));
         TextView sideLabel = showsText(11, palette.muted, false);
         sideLabel.setLetterSpacing(0.18f);
@@ -3362,7 +3393,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
         TextView keys = showsText(10, palette.muted, false);
         keys.setLetterSpacing(0.12f);
-        keys.setText("▲ ▼  SCHEDULE");
+        keys.setText("▲ ▼  SCHEDULE  ·  OK  READ IN FULL");
         foot.addView(keys, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         TextView back = showsText(10, palette.muted, false);
@@ -3390,7 +3421,7 @@ public class MainActivity extends Activity {
         showsTitle.setText("");
         showsSubtitle.setText("");
         showsTopic.setText("");
-        showsHostRow.setVisibility(View.GONE);
+        showsHostBox.setVisibility(View.GONE);
         showsNote.setText(text);
         showsNote.setVisibility(View.VISIBLE);
     }
@@ -3461,8 +3492,234 @@ public class MainActivity extends Activity {
                 bg.setStroke(0, Color.TRANSPARENT);
             }
         });
-        row.setOnClickListener(v -> showBlockDetail(index));
+        row.setOnClickListener(v -> openShowReader(index));
         return row;
+    }
+
+    /**
+     * Let the write-up and the bio take whatever height the page has, rather
+     * than fixed line counts that cut them short with room to spare. Both are
+     * first laid out whole; if together they overflow, the write-up gives up
+     * lines first (down to four), then the bio (down to two). OK opens the
+     * whole of both.
+     */
+    private void fitShowText() {
+        if (showsDetail == null) return;
+        showsTopic.setMaxLines(Integer.MAX_VALUE);
+        showsHostBio.setMaxLines(Integer.MAX_VALUE);
+        final LinearLayout detail = showsDetail;
+        detail.requestLayout();
+        if (fitPending) return;
+        fitPending = true;
+        // Measured once the whole-text layout has happened, not before it.
+        detail.getViewTreeObserver().addOnGlobalLayoutListener(
+                new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
+            @Override
+            public void onGlobalLayout() {
+                detail.getViewTreeObserver().removeOnGlobalLayoutListener(this);
+                fitPending = false;
+                if (detail == showsDetail && detail.getHeight() > 0) fitShowTextNow(detail);
+            }
+        });
+    }
+
+    private boolean fitPending;
+
+    private void fitShowTextNow(LinearLayout detail) {
+        // Each part's natural height, measured on its own: the column itself
+        // squeezes whatever comes last into the room left, so its laid-out
+        // heights never show an overflow.
+        int width = detail.getWidth() - detail.getPaddingLeft() - detail.getPaddingRight();
+        int wSpec = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY);
+        int hSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
+        int used = detail.getPaddingTop() + detail.getPaddingBottom();
+        for (int i = 0; i < detail.getChildCount(); i++) {
+            View c = detail.getChildAt(i);
+            if (c.getVisibility() == View.GONE) continue;
+            ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) c.getLayoutParams();
+            c.measure(wSpec, hSpec);
+            used += c.getMeasuredHeight() + lp.topMargin + lp.bottomMargin;
+        }
+        // Those measurements replaced the laid-out ones; lay out again either way.
+        detail.requestLayout();
+        int over = used - detail.getHeight();
+        if (over <= 0) return;
+        int topicLines = showsTopic.getVisibility() == View.VISIBLE && showsTopic.getLayout() != null
+                ? showsTopic.getLineCount() : 0;
+        int bioLines = showsHostBio.getVisibility() == View.VISIBLE
+                && showsHostBox.getVisibility() == View.VISIBLE && showsHostBio.getLayout() != null
+                ? showsHostBio.getLineCount() : 0;
+        int topicH = Math.max(1, showsTopic.getLineHeight());
+        int bioH = Math.max(1, showsHostBio.getLineHeight());
+        // The show's own write-up matters more on this page than the host's
+        // bio: the bio gives way first (to two lines), then the write-up (to
+        // three), then whatever else it takes. OK shows both whole.
+        int cutBio = Math.min(Math.max(0, bioLines - 2), ceilDiv(over, bioH));
+        over -= cutBio * bioH;
+        int cutTopic = over > 0 ? Math.min(Math.max(0, topicLines - 3), ceilDiv(over, topicH)) : 0;
+        over -= cutTopic * topicH;
+        if (over > 0 && bioLines > 0) {
+            int more = Math.min(bioLines - cutBio, ceilDiv(over, bioH));
+            cutBio += more;
+            over -= more * bioH;
+        }
+        if (over > 0) cutTopic = Math.min(Math.max(0, topicLines - 1), cutTopic + ceilDiv(over, topicH));
+        if (topicLines > 0) showsTopic.setMaxLines(Math.max(1, topicLines - cutTopic));
+        if (bioLines > 0) {
+            int keep = bioLines - cutBio;
+            showsHostBio.setVisibility(keep > 0 ? View.VISIBLE : View.GONE);
+            if (keep > 0) showsHostBio.setMaxLines(keep);
+        }
+    }
+
+    private static int ceilDiv(int a, int b) {
+        return (a + b - 1) / b;
+    }
+
+    private boolean showReaderVisible() {
+        return showsReader != null;
+    }
+
+    /**
+     * The whole of a show's write-up and its host's bio, on a page of their
+     * own that the remote scrolls. BACK returns to the schedule, on the same
+     * show.
+     */
+    private void openShowReader(int index) {
+        if (showsData == null || index < 0 || index >= showsData.blocks.size()) return;
+        closeShowReader(false);
+        Schedule.Block b = showsData.blocks.get(index);
+        Schedule.Show s = b.show;
+
+        showsReader = new FrameLayout(this);
+        showsReader.setBackgroundColor(palette.bg);
+        showsReader.setClickable(true);
+        showsReaderScroll = new android.widget.ScrollView(this);
+        showsReaderScroll.setVerticalScrollBarEnabled(true);
+        showsReaderScroll.setFocusable(false);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(120), dp(36), dp(120), dp(40));
+        showsReaderScroll.addView(col);
+        showsReader.addView(showsReaderScroll, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        TextView kicker = showsText(12, palette.accentText, false);
+        kicker.setLetterSpacing(0.18f);
+        kicker.setText(showsKicker.getText());
+        if (showsKicker.getText().length() == 0 || index != showsPicked) {
+            kicker.setText(b.onAir
+                    ? "ON AIR NOW  ·  UNTIL " + blockTime(b.endMs, false)
+                    : blockTime(b.startMs, true) + "  –  " + blockTime(b.endMs, false));
+        }
+        col.addView(kicker);
+        TextView title = showsText(28, palette.ink, true);
+        title.setText(s.title());
+        title.setPadding(0, dp(8), 0, 0);
+        col.addView(title);
+        if (!s.subtitle().isEmpty()) {
+            TextView sub = showsText(16, palette.muted, false);
+            sub.setText(s.subtitle());
+            sub.setPadding(0, dp(4), 0, 0);
+            col.addView(sub);
+        }
+        if (!s.topic.isEmpty()) {
+            TextView topic = showsText(15, palette.ink, false);
+            topic.setText(s.topic);
+            topic.setLineSpacing(0, 1.4f);
+            topic.setPadding(0, dp(16), 0, 0);
+            col.addView(topic);
+        }
+        Schedule.Host h = s.host;
+        if (h != null && !h.name.isEmpty()) {
+            View rule = new View(this);
+            rule.setBackgroundColor(Colors.withAlpha(palette.ink, 35));
+            LinearLayout.LayoutParams ruleLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+            ruleLp.topMargin = dp(22);
+            ruleLp.bottomMargin = dp(16);
+            col.addView(rule, ruleLp);
+
+            LinearLayout who = new LinearLayout(this);
+            who.setOrientation(LinearLayout.HORIZONTAL);
+            who.setGravity(Gravity.CENTER_VERTICAL);
+            FrameLayout portrait = new FrameLayout(this);
+            GradientDrawable disc = new GradientDrawable();
+            disc.setShape(GradientDrawable.OVAL);
+            disc.setColor(Colors.blend(palette.bg, palette.accent, 0.28f));
+            portrait.setBackground(disc);
+            portrait.setOutlineProvider(new android.view.ViewOutlineProvider() {
+                @Override
+                public void getOutline(View v, android.graphics.Outline o) {
+                    o.setOval(0, 0, v.getWidth(), v.getHeight());
+                }
+            });
+            portrait.setClipToOutline(true);
+            TextView initial = showsText(30, palette.ink, true);
+            initial.setGravity(Gravity.CENTER);
+            initial.setText(h.name.substring(0, 1).toUpperCase(Locale.getDefault()));
+            portrait.addView(initial, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            android.widget.ImageView pic = new android.widget.ImageView(this);
+            pic.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+            if (h.avatarPath != null && showsBase != null) pic.setImageBitmap(avatarCache.get(showsBase + h.avatarPath));
+            portrait.addView(pic, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(dp(84), dp(84));
+            pLp.rightMargin = dp(20);
+            who.addView(portrait, pLp);
+            LinearLayout names = new LinearLayout(this);
+            names.setOrientation(LinearLayout.VERTICAL);
+            TextView label = showsText(11, palette.muted, false);
+            label.setLetterSpacing(0.18f);
+            label.setText(b.onAir ? "YOUR HOST" : "HOSTED BY");
+            names.addView(label);
+            TextView name = showsText(22, palette.ink, true);
+            name.setText(h.name);
+            name.setPadding(0, dp(4), 0, 0);
+            names.addView(name);
+            if (!h.tagline.isEmpty()) {
+                TextView tag = showsText(14, palette.muted, false);
+                tag.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.ITALIC));
+                tag.setText("“" + h.tagline + "”");
+                tag.setPadding(0, dp(4), 0, 0);
+                names.addView(tag);
+            }
+            who.addView(names, new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            col.addView(who);
+            if (!h.bio.isEmpty()) {
+                TextView bio = showsText(14, Colors.blend(palette.ink, palette.muted, 0.25f), false);
+                bio.setText(h.bio);
+                bio.setLineSpacing(0, 1.4f);
+                bio.setPadding(0, dp(14), 0, 0);
+                col.addView(bio);
+            }
+        }
+        TextView hint = showsText(10, palette.muted, false);
+        hint.setLetterSpacing(0.12f);
+        hint.setText("▲ ▼  SCROLL  ·  BACK  TO THE SCHEDULE");
+        hint.setPadding(0, dp(28), 0, 0);
+        col.addView(hint);
+
+        root.addView(showsReader, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (showsPanel != null) showsPanel.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        // The page holds focus itself, so up and down reach onKeyDown and
+        // scroll it, instead of hunting for something to move to.
+        showsReader.setFocusable(true);
+        showsReader.requestFocus();
+    }
+
+    private void closeShowReader(boolean refocus) {
+        if (showsReader == null) return;
+        root.removeView(showsReader);
+        showsReader = null;
+        showsReaderScroll = null;
+        if (showsPanel != null) showsPanel.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+        if (refocus && showsList != null && showsPicked < showsList.getChildCount()) {
+            showsList.getChildAt(showsPicked).requestFocus();
+        }
     }
 
     /** "11 PM", or "MON 6 AM" for a show on another day than today. */
@@ -3496,17 +3753,17 @@ public class MainActivity extends Activity {
         showsTopic.setVisibility(s.topic.isEmpty() ? View.GONE : View.VISIBLE);
 
         final Schedule.Host h = s.host;
-        if (h == null || h.name.isEmpty()) {
-            showsHostRow.setVisibility(View.GONE);
-            return;
-        }
-        showsHostRow.setVisibility(View.VISIBLE);
+        boolean hasHost = h != null && !h.name.isEmpty();
+        showsHostBox.setVisibility(hasHost ? View.VISIBLE : View.GONE);
+        fitShowText();
+        if (!hasHost) return;
         showsHostLabel.setText(b.onAir ? "YOUR HOST" : "HOSTED BY");
         showsHostName.setText(h.name);
         showsHostTagline.setText(h.tagline.isEmpty() ? "" : "“" + h.tagline + "”");
         showsHostTagline.setVisibility(h.tagline.isEmpty() ? View.GONE : View.VISIBLE);
         showsHostBio.setText(h.bio);
         showsHostBio.setVisibility(h.bio.isEmpty() ? View.GONE : View.VISIBLE);
+        fitShowText();
         showsHostInitial.setText(h.name.substring(0, 1).toUpperCase(Locale.getDefault()));
         showsHostAvatar.setImageBitmap(null);
         if (h.avatarPath == null || showsBase == null) return;
