@@ -10,13 +10,16 @@ import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 
 /**
- * The theme toggle's sun / moon / broadcast marks, drawn flat and tinted from
- * the palette. They were system emoji, which arrive full-colour in someone
- * else's drawing style and were the only such object on a screen of monochrome
- * type.
+ * The marks on the home screen's buttons — the theme's sun / moon / broadcast,
+ * the sleep timer's clock, the schedule's calendar, the settings gear and
+ * add-a-station's plus — drawn
+ * flat and tinted with the button's text. They were system emoji once, which
+ * arrive full-colour in someone else's drawing style and were the only such
+ * objects on a screen of monochrome type. The button under the remote spells
+ * out its name beside its mark.
  */
 class ThemeGlyph extends Drawable {
-    static final int SUN = 0, MOON = 1, STATION = 2;
+    static final int SUN = 0, MOON = 1, STATION = 2, CLOCK = 3, GEAR = 4, PLUS = 5, CALENDAR = 6;
     private final Paint p =
             new Paint(Paint.ANTI_ALIAS_FLAG);
     private final int size;
@@ -25,6 +28,11 @@ class ThemeGlyph extends Drawable {
     ThemeGlyph(int sizePx) {
         size = sizePx;
         p.setStrokeCap(Paint.Cap.ROUND);
+    }
+
+    ThemeGlyph(int sizePx, int k) {
+        this(sizePx);
+        kind = k;
     }
 
     void set(int k) { kind = k; invalidateSelf(); }
@@ -65,6 +73,44 @@ class ThemeGlyph extends Drawable {
             full.op(bite, Path.Op.DIFFERENCE);
             p.setStyle(Paint.Style.FILL);
             c.drawPath(full, p);
+        } else if (kind == CALENDAR) {
+            // Shows & schedule: a page of a calendar, two rings and a rule.
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(Math.max(1f, u * 0.15f));
+            RectF page = new RectF(cx - u * 0.8f, cy - u * 0.62f, cx + u * 0.8f, cy + u * 0.82f);
+            c.drawRoundRect(page, u * 0.14f, u * 0.14f, p);
+            c.drawLine(cx - u * 0.8f, cy - u * 0.18f, cx + u * 0.8f, cy - u * 0.18f, p);
+            c.drawLine(cx - u * 0.38f, cy - u * 0.95f, cx - u * 0.38f, cy - u * 0.45f, p);
+            c.drawLine(cx + u * 0.38f, cy - u * 0.95f, cx + u * 0.38f, cy - u * 0.45f, p);
+            p.setStyle(Paint.Style.FILL);
+            c.drawCircle(cx - u * 0.35f, cy + u * 0.3f, u * 0.12f, p);
+            c.drawCircle(cx + u * 0.05f, cy + u * 0.3f, u * 0.12f, p);
+        } else if (kind == PLUS) {
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(Math.max(1f, u * 0.17f));
+            c.drawLine(cx - u * 0.75f, cy, cx + u * 0.75f, cy, p);
+            c.drawLine(cx, cy - u * 0.75f, cx, cy + u * 0.75f, p);
+        } else if (kind == CLOCK) {
+            // The sleep timer: a clock face. Not a moon, which is the dark
+            // theme's mark one button over.
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(Math.max(1f, u * 0.15f));
+            c.drawCircle(cx, cy, u * 0.8f, p);
+            c.drawLine(cx, cy, cx, cy - u * 0.48f, p);
+            c.drawLine(cx, cy, cx + u * 0.36f, cy + u * 0.12f, p);
+        } else if (kind == GEAR) {
+            // Settings: a ring with eight square teeth.
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(u * 0.26f);
+            c.drawCircle(cx, cy, u * 0.5f, p);
+            p.setStrokeCap(Paint.Cap.BUTT);
+            p.setStrokeWidth(u * 0.28f);
+            for (int i = 0; i < 8; i++) {
+                double a = Math.PI * i / 4.0;
+                c.drawLine((float) (cx + Math.cos(a) * u * 0.55f), (float) (cy + Math.sin(a) * u * 0.55f),
+                        (float) (cx + Math.cos(a) * u * 0.95f), (float) (cy + Math.sin(a) * u * 0.95f), p);
+            }
+            p.setStrokeCap(Paint.Cap.ROUND);
         } else {
             // Broadcast: a mast dot with two waves off it.
             p.setStyle(Paint.Style.FILL);

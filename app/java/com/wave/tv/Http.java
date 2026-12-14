@@ -65,8 +65,25 @@ final class Http {
         c.disconnect();
     }
 
+    /**
+     * The longest any one response body may take, start to finish.
+     *
+     * The read timeout is per read, not per response: a station that sends a
+     * few bytes every few seconds never trips it, and could hold one of the
+     * four network threads for hours while it crept toward the size cap —
+     * with now-playing and every health probe queued behind it.
+     */
+    static final long MAX_BODY_MS = 20_000;
+
+    private static void checkDeadline(long started) throws IOException {
+        if (android.os.SystemClock.elapsedRealtime() - started > MAX_BODY_MS) {
+            throw new IOException("response too slow");
+        }
+    }
+
     /** Read at most `limit` characters of a response body. */
     static String readTextCapped(InputStream in, int limit) throws IOException {
+        long started = android.os.SystemClock.elapsedRealtime();
         InputStreamReader r = new InputStreamReader(in, StandardCharsets.UTF_8);
         StringBuilder sb = new StringBuilder();
         char[] buf = new char[8192];
@@ -74,18 +91,21 @@ final class Http {
         while (sb.length() < limit
                 && (n = r.read(buf, 0, Math.min(buf.length, limit - sb.length()))) > 0) {
             sb.append(buf, 0, n);
+            checkDeadline(started);
         }
         return sb.toString();
     }
 
     /** Read a whole body, or null if it runs past `limit` — a part image is no use. */
     static byte[] readBytesCapped(InputStream in, int limit) throws IOException {
+        long started = android.os.SystemClock.elapsedRealtime();
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buf = new byte[8192];
         int n;
         while ((n = in.read(buf)) > 0) {
             if (out.size() + n > limit) return null;
             out.write(buf, 0, n);
+            checkDeadline(started);
         }
         return out.toByteArray();
     }

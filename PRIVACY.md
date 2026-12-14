@@ -12,8 +12,22 @@ connect it to, which is operated by somebody else.
 
 **Nothing.** Wave TV has no analytics, no telemetry, no crash reporting, no
 advertising, and no account system. The application transmits nothing to the
-developer and contains no service operated by the developer. Its only Android
-permission is `INTERNET`.
+developer and contains no service operated by the developer. The store
+copies (Google Play, Amazon Appstore) hold one Android permission, `INTERNET`.
+
+## Updates (GitHub copy only)
+
+The copy published on GitHub, for televisions without a store, also holds
+`REQUEST_INSTALL_PACKAGES` so it can keep itself up to date. A few times a day,
+while the station list is on screen, it asks GitHub's public API
+(`api.github.com`) whether a newer Wave TV release exists. That request carries
+what any web request carries (your IP address, standard HTTP headers) and
+nothing else — no identifier, no station, no usage data — and it is subject to
+[GitHub's privacy statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement).
+An update is downloaded only when you choose *Install*, is checked to be
+signed by the same key as the installed app, and is installed by Android only
+after you confirm on Android's own screen. The store copies never make this
+request; their store updates them.
 
 ## What stays on your device
 
@@ -37,7 +51,8 @@ When you tune a station, Wave TV connects directly to that station's address
 to load its web player, stream its audio, and poll its public now-playing
 API. Those connections carry what any browser visit carries (your IP address,
 standard HTTP headers) and go **only to the station you selected** — never to
-the developer or to any third party of ours. Each station's operator is
+the developer or to any third party of ours (the GitHub copy's update check,
+above, is the one other request the app makes). Each station's operator is
 responsible for their own service and any policy of theirs.
 
 If you add a station by `http://` (useful on a private LAN), that traffic —

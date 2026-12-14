@@ -1,12 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.wave.tv"
-    android:versionCode="34"
-    android:versionName="1.5.2">
+    android:versionCode="35"
+    android:versionName="1.6.0">
 
     <uses-sdk android:minSdkVersion="22" android:targetSdkVersion="34" />
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- in-app updates: the GitHub build hands a checked release to Android's installer (the viewer confirms). The store builds remove this line (build.ps1 -Store, build-aab.ps1), and without it the app never looks for updates: Updates.selfUpdating. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- A television application. required="true" is store filtering, not an
          install gate: Google Play lists the app only for TV devices (which is
@@ -23,6 +25,10 @@
          activity still runs landscape, which is all a TV can do anyway. -->
     <uses-feature android:name="android.hardware.screen.landscape" android:required="false" />
 
+    <!-- enableOnBackInvokedCallback="false": every BACK path here is a
+         KEYCODE_BACK in onKeyDown. From targetSdk 36 predictive back is on by
+         default and BACK no longer reaches onKeyDown at all, so opt out now,
+         before the next target bump silently breaks it. -->
     <application
         android:label="Wave TV"
         android:icon="@mipmap/ic_launcher"
@@ -31,6 +37,7 @@
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:hardwareAccelerated="true"
+        android:enableOnBackInvokedCallback="false"
         android:theme="@style/AppTheme">
 
         <activity
@@ -39,7 +46,7 @@
             android:banner="@drawable/banner"
             android:launchMode="singleTask"
             android:screenOrientation="landscape"
-            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density">
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density|fontScale|locale|layoutDirection|colorMode">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

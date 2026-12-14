@@ -5,7 +5,14 @@ Two stores, two artifacts, one codebase:
 | Store | Artifact | Built by | Signed by |
 |---|---|---|---|
 | Google Play (Android TV) | `WaveTV.aab` | `build-aab.ps1` | `wave-tv.jks` as the **upload key**; Google re-signs for devices (Play App Signing) |
-| Amazon Appstore (Fire TV) | `WaveTV.apk` | `build.ps1` | `wave-tv.jks`, then **Amazon re-signs** with its own certificate on publication |
+| Amazon Appstore (Fire TV) | `WaveTV-store.apk` | `build.ps1 -Store` | `wave-tv.jks`, then **Amazon re-signs** with its own certificate on publication |
+| GitHub release (sideload) | `WaveTV.apk` | `build.ps1` | `wave-tv.jks` — the key every self-update is checked against |
+
+**Never upload `WaveTV.apk` to a store.** It holds `REQUEST_INSTALL_PACKAGES`
+and updates itself from GitHub, which both stores forbid. The store builds
+strip that one manifest line (the scripts refuse to build if they can't find
+it), and the app reads its own manifest to decide whether to look for updates
+at all, so the code is inert there.
 
 Everything either console asks for is already in this repository:
 
@@ -35,8 +42,9 @@ Everything either console asks for is already in this repository:
   a reused versionCode:
 
   ```powershell
-  powershell -ExecutionPolicy Bypass -File build.ps1
-  powershell -ExecutionPolicy Bypass -File build-aab.ps1
+  powershell -ExecutionPolicy Bypass -File build.ps1          # GitHub: WaveTV.apk
+  powershell -ExecutionPolicy Bypass -File build.ps1 -Store   # Amazon: WaveTV-store.apk
+  powershell -ExecutionPolicy Bypass -File build-aab.ps1      # Play: WaveTV.aab
   ```
 
 ## Google Play
@@ -93,7 +101,7 @@ loads.
 - [ ] *App details / availability* → title, category, descriptions and
   feature bullets from `store/amazon/listing.md`; pricing: Free, all
   countries (or your pick).
-- [ ] *Upload the APK* (`WaveTV.apk`). Amazon accepts APKs directly — no
+- [ ] *Upload the APK* (`WaveTV-store.apk` — never `WaveTV.apk`). Amazon accepts APKs directly — no
   bundle needed. Let Amazon apply **DRM/re-signing** (default). Consequence
   worth knowing: the store copy is signed by Amazon, so a television that
   already has a *sideloaded* copy must uninstall it before the store copy
@@ -116,13 +124,28 @@ loads.
 
 ## After launch
 
-- [ ] Tag the release (`git tag v1.5.0`) and attach `WaveTV.apk` + SHA256 to a
-  GitHub release, as before, for anyone building or installing outside a
-  store. The README points at the stores and at `## Building`; it no longer
+- [ ] Tag the release (`git tag v1.6.0`) and attach `WaveTV.apk` (the
+  non-store build) + SHA256 to a GitHub release. **This is what every
+  sideloaded copy updates from**, so:
+  - the tag must be `v` + the manifest's `versionName`, and `versionCode` must
+    be higher than the last release's — the app compares both;
+  - attach exactly one non-store `.apk`, named `WaveTV.apk`; a file with
+    "store" in its name is ignored;
+  - don't mark it pre-release or leave it a draft unless you want TVs to skip it;
+  - start the release notes with a `## What's new` heading and up to six
+    short bullets written for someone on a sofa ("Pressing BACK leaves the
+    player again on Fire TV"), not for a developer. The update offer on the
+    television shows only those bullets. A release without that heading
+    falls back to showing its notes as plain text, up to the "Verifying this
+    build" heading.
+  GitHub records each asset's SHA-256 itself, and the app checks the download
+  against it. The README points at the stores and at `## Building`; it no longer
   walks a reader through installing an APK by hand.
 - [ ] For every subsequent release: bump `versionCode`/`versionName`, rebuild
-  both artifacts, upload the `.aab` to Play and the `.apk` to Amazon. The
-  stores update independently; neither touches sideloaded installs.
+  all three artifacts, upload the `.aab` to Play and `WaveTV-store.apk` to
+  Amazon, and publish the GitHub release. The stores update their copies;
+  sideloaded copies (1.6.0 onwards) update themselves from the GitHub release.
+  A copy older than 1.6.0 has no updater and must be updated by hand once.
 
 ## Store-rule facts this repo relies on (as of August 2026)
 

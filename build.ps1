@@ -4,11 +4,35 @@
 #
 # Signing: the keystore password is NOT stored in this file. Set the
 # WAVETV_KEYSTORE_PASS environment variable, or the script will prompt for it.
+#
+#   build.ps1          WaveTV.apk       - the GitHub release / sideload copy, which
+#                                         checks GitHub and installs its own updates
+#   build.ps1 -Store   WaveTV-store.apk - the Amazon Appstore copy: same code, minus
+#                                         the install permission, so it never self-updates
+
+param([switch]$Store)
 
 $ErrorActionPreference = 'Stop'
 $root  = Split-Path -Parent $MyInvocation.MyCommand.Path
 $app   = Join-Path $root 'app'
-$build = Join-Path $root 'build'
+$build = Join-Path $root $(if ($Store) { 'build-store' } else { 'build' })
+$apkName = if ($Store) { 'WaveTV-store.apk' } else { 'WaveTV.apk' }
+
+# The store copies leave out the one manifest line that lets the app install
+# its own updates. Google Play and the Amazon Appstore both forbid self-update
+# (and Play restricts the permission outright); without the line the app never
+# looks for an update at all - Updates.selfUpdating reads the manifest.
+function Remove-SelfUpdate([string]$manifest, [string]$outDir) {
+    $text = [IO.File]::ReadAllText($manifest)
+    $cut = [regex]::Replace($text, '(?m)^[ \t]*<!-- in-app updates[^\r\n]*-->\r?\n[ \t]*<uses-permission android:name="android\.permission\.REQUEST_INSTALL_PACKAGES" />\r?\n', '')
+    if ($cut -eq $text -or $cut -match 'REQUEST_INSTALL_PACKAGES') {
+        throw 'Store build: the install-permission lines were not found in the manifest as expected'
+    }
+    $out = Join-Path $outDir 'AndroidManifest.xml'
+    [IO.File]::WriteAllText($out, $cut)
+    Write-Host '      store build: no install permission, no self-update'
+    return $out
+}
 
 $jdk = Get-ChildItem "C:\Program Files\Eclipse Adoptium" -Directory |
        Where-Object Name -like "jdk-17*" | Select-Object -First 1 -ExpandProperty FullName
@@ -57,8 +81,10 @@ Write-Host "`n[1/6] aapt2 compile resources"
 if ($LASTEXITCODE) { throw "aapt2 compile failed" }
 
 Write-Host "[2/6] aapt2 link"
+$manifest = "$app\AndroidManifest.xml"
+if ($Store) { $manifest = Remove-SelfUpdate $manifest $build }
 & $aapt2 link -o "$build\unsigned.apk" -I $androidJar `
-    --manifest "$app\AndroidManifest.xml" -R "$build\res.zip" `
+    --manifest $manifest -R "$build\res.zip" `
     --java "$build\gen" -A "$app\assets" --auto-add-overlay
 if ($LASTEXITCODE) { throw "aapt2 link failed" }
 
@@ -94,10 +120,10 @@ if (-not (Test-Path $ks)) {
 }
 & $apksigner sign --ks $ks --ks-key-alias wavetv `
     --ks-pass env:WAVETV_KEYSTORE_PASS --key-pass env:WAVETV_KEYSTORE_PASS `
-    --out "$root\WaveTV.apk" "$build\aligned.apk"
+    --out "$root\$apkName" "$build\aligned.apk"
 if ($LASTEXITCODE) { throw "apksigner failed" }
-& $apksigner verify "$root\WaveTV.apk"
+& $apksigner verify "$root\$apkName"
 
-$sha = (Get-FileHash "$root\WaveTV.apk" -Algorithm SHA256).Hash
-Write-Host "`nDone: $root\WaveTV.apk"
+$sha = (Get-FileHash "$root\$apkName" -Algorithm SHA256).Hash
+Write-Host "`nDone: $root\$apkName"
 Write-Host "SHA256: $sha"

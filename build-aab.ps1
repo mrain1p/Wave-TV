@@ -31,6 +31,22 @@ $platform = Get-ChildItem "$sdk\platforms" -Directory | Sort-Object Name -Descen
        Select-Object -First 1 -ExpandProperty FullName
 $androidJar = "$platform\android.jar"
 
+# The store copies leave out the one manifest line that lets the app install
+# its own updates. Google Play and the Amazon Appstore both forbid self-update
+# (and Play restricts the permission outright); without the line the app never
+# looks for an update at all - Updates.selfUpdating reads the manifest.
+function Remove-SelfUpdate([string]$manifest, [string]$outDir) {
+    $text = [IO.File]::ReadAllText($manifest)
+    $cut = [regex]::Replace($text, '(?m)^[ \t]*<!-- in-app updates[^\r\n]*-->\r?\n[ \t]*<uses-permission android:name="android\.permission\.REQUEST_INSTALL_PACKAGES" />\r?\n', '')
+    if ($cut -eq $text -or $cut -match 'REQUEST_INSTALL_PACKAGES') {
+        throw 'Store build: the install-permission lines were not found in the manifest as expected'
+    }
+    $out = Join-Path $outDir 'AndroidManifest.xml'
+    [IO.File]::WriteAllText($out, $cut)
+    Write-Host '      store build: no install permission, no self-update'
+    return $out
+}
+
 $bundletool = Get-ChildItem "$root\tools" -Filter 'bundletool-all-*.jar' -ErrorAction SilentlyContinue |
        Sort-Object Name -Descending | Select-Object -First 1 -ExpandProperty FullName
 if (-not $bundletool) {
@@ -77,8 +93,10 @@ if ($LASTEXITCODE) { throw "aapt2 compile failed" }
 # --proto-format is the difference from build.ps1: a bundle carries its
 # resources as protobuf, not the binary format an APK uses.
 Write-Host "[2/6] aapt2 link (proto format)"
+# Play forbids self-update and restricts the install permission: always cut it.
+$manifest = Remove-SelfUpdate "$app\AndroidManifest.xml" $build
 & $aapt2 link --proto-format -o "$build\proto.apk" -I $androidJar `
-    --manifest "$app\AndroidManifest.xml" -R "$build\res.zip" `
+    --manifest $manifest -R "$build\res.zip" `
     --java "$build\gen" -A "$app\assets" --auto-add-overlay
 if ($LASTEXITCODE) { throw "aapt2 link failed" }
 

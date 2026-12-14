@@ -1,7 +1,6 @@
 package com.wave.tv;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
@@ -57,8 +56,9 @@ public class MainActivity extends Activity {
     private static final String PREFS = "wavetv";
     private static final String KEY_SLEEP_HOURS = "sleepHours";
     private static final String KEY_THEME_MODE = "themeMode";
-    /** Whether the picker hides the now-playing panel for a one-line strip. */
-    private static final String KEY_NP_MINIMAL = "npMinimal";
+    /** Whether launching Wave TV starts the last station playing. */
+    private static final String KEY_AUTOPLAY = "autoplay";
+    /** Whether the dim clock comes up after a few minutes without a key press. */
     private static final int SLEEP_HOURS_DEFAULT = 6;
     private static final int SLEEP_HOURS_MAX = 6;
     private static final int REQ_VOICE = 61;
@@ -88,28 +88,32 @@ public class MainActivity extends Activity {
     private View npShowRow;
     private TextView npShowName;
     private android.widget.Button playButton;
-    private android.widget.Button sleepChip;
     private android.widget.Button addChip;
-    private android.widget.Button themeChip;
-    private android.widget.Button npChip;
-    private TextView titleView, noteView, emptyView, footHint, footVersion;
-    private View accentRule, hairRule, npRule, npCaptionRule, npFootRule, stripRule;
+    private android.widget.Button settingsChip;
+    private android.widget.Button themeChip, sleepChip, showsChip;
     private ThemeGlyph themeGlyph;
-    private MicGlyph micGlyph;
+    private TextView headerCaption;
+    /** What an icon button says once the remote is on it. */
+    private interface ChipLabel { String text(); }
+    private final java.util.Map<android.widget.Button, ChipLabel> chipLabels = new java.util.HashMap<>();
+    private GradientDrawable updateDot;
+    /** Shown only while a newer GitHub release is known; see UpdateFlow. */
+    private android.widget.Button updateChip;
+    private UpdateFlow updates;
+    /** The stream's system-wide now-playing card and remote/voice controls. */
+    private MediaControls controls;
+    /** Between onStop and onRestart: nothing of ours is on screen. */
+    private boolean inBackground = false;
+    private TextView titleView, noteView, footHint, footVersion;
+    private View accentRule, hairRule, npRule, npCaptionRule, npFootRule;
     private GradientDrawable npBgDrawable, artBgDrawable;
+    /** The first-run screen: shown in the list's place while there are no stations. */
+    private LinearLayout firstRunView;
+    private TextView firstRunTitle, firstRunBody, firstRunCaption, firstRunHint;
+    private EditText firstRunField;
 
-    /* --- the now-playing panel, and its minimal-mode counterpart ---------
-     * Both exist at once and only one is ever visible (see applyNpMinimal).
-     * They are separate view trees rather than one tree that moves, because a
-     * View has a single parent: re-parenting the transport between two layouts
-     * on every toggle would drop D-pad focus mid-press. Everything that has to
-     * stay in step is updated through the small loops below. */
-    private LinearLayout npPanel, minimalStrip, listColumn, bodyRow;
-    private android.widget.ImageView stripArt;
-    private TextView stripCaption, stripTrack;
-    private android.widget.Button stripPlay;
-    private GradientDrawable stripArtBg;
-    private LevelMeter panelMeter, stripMeter;
+    private LinearLayout npPanel, listColumn, bodyRow;
+    private LevelMeter panelMeter;
     /** Every transport button, so the glyph and focus styling reach both. */
     private final ArrayList<android.widget.Button> playButtons = new ArrayList<>();
     private final java.util.Map<android.widget.Button, GradientDrawable> playBgs =
@@ -127,6 +131,15 @@ public class MainActivity extends Activity {
             java.util.Collections.synchronizedSet(new java.util.HashSet<>());
 
     private String helperJs;
+    /**
+     * Handed to the remote-control layer as it is injected into the station's
+     * own page, and required on every call back through the bridge.
+     * addJavascriptInterface exposes `WaveTV` to every frame, embedded
+     * third-party ones included; without this, any iframe on a station's page
+     * could tell the app that playback had stopped — over and over — and the
+     * sleep timer would never get to run out.
+     */
+    private final String bridgeKey = newBridgeKey();
     private volatile boolean editableFocused = false;
     /** Which page text field currently holds focus (0 = none); see Bridge. */
     private int fieldToken = 0;
@@ -135,7 +148,8 @@ public class MainActivity extends Activity {
     /** When the keyboard was last raised, to ignore the blur its resize causes. */
     private long keyboardOpenedAt = 0;
     private static final long KEYBOARD_SETTLE_MS = 1500;
-    private long lastBackPress = 0;
+    /** BACK presses, kept per screen: one shared stamp made picker→player→picker ping-pong. */
+    private long lastBackInPlayer = 0, lastBackInPicker = 0;
     private boolean pageLoaded = false;
     /** Last known audio state, so the sleep timer arms on the edge — see syncPlaybackState. */
     private boolean audioLive = false;
@@ -204,7 +218,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        // The screen is held on only while sound is playing: see applyPlayback.
+        // Holding it for the whole session kept an idle picker, a paused
+        // stream, or one the sleep timer had just stopped lit all night.
         // Never let the framework open or close the keyboard on its own: the
         // ALWAYS_HIDDEN mode re-hides it whenever the window regains focus,
         // which is precisely what happens as the IME opens (it flickered shut).
@@ -215,6 +231,25 @@ public class MainActivity extends Activity {
         getWindow().setSoftInputMode(
                 android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED
                         | android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
+
+        updates = new UpdateFlow(this, prefs(), new UpdateFlow.Host() {
+            @Override public void updateStateChanged() { refreshUpdateChip(); }
+            @Override public boolean pickerShowing() { return stationsVisible(); }
+            @Override public Palette palette() { return palette; }
+        });
+
+        controls = new MediaControls(this, new MediaControls.Transport() {
+            @Override public void play() {
+                if (audioLive || currentUrl == null || !pageLoaded) return;
+                js("window.__swtvKey && __swtvKey('k')");
+                ui.postDelayed(MainActivity.this::syncPlaybackState, 400);
+            }
+            @Override public void pause() {
+                if (!audioLive) return;
+                js("window.__swtvStop && __swtvStop()");
+                ui.postDelayed(MainActivity.this::syncPlaybackState, 600);
+            }
+        });
 
         root = new FrameLayout(this);
         root.setBackgroundColor(Colors.BG);
@@ -227,6 +262,39 @@ public class MainActivity extends Activity {
         store = new StationStore(prefs());
         stations = store.load();
         showStations();
+        // Launched by the installer's status callback after the old activity
+        // had already gone (rare, but then this is where its answer arrives).
+        boolean fromInstaller = updates.onNewIntent(getIntent());
+        if (savedInstanceState == null && !fromInstaller && autoplayOn()) resumeLastStation();
+    }
+
+    /**
+     * Start the last station playing behind the list, as a radio does when
+     * it's switched on. The list stays on screen — this is the "play" half of
+     * opening the app, not a jump into the station's player — so the viewer
+     * still sees what is on and can pick something else.
+     */
+    private void resumeLastStation() {
+        String last = lastStationUrl();
+        if (last == null || indexOfUrl(last) < 0) return;
+        currentUrl = last;
+        loadStation(last);
+        showTuning();
+        refreshStationList();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        updates.onNewIntent(intent);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        updates.onResume();
+        // A television left on the picker for days still hears of a new version.
+        if (stationsVisible()) updates.autoCheck();
     }
 
     /* ------------------------------------------------------------------ */
@@ -281,11 +349,28 @@ public class MainActivity extends Activity {
         web.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
-                loadFailed = false; // a fresh navigation gets a clean slate
+                // loadFailed is reset by loadStation, not here: an HTTP error
+                // (onReceivedHttpError) arrives with the response headers,
+                // before this fires for the error page's commit, and clearing
+                // it here took a 502 page for a working player.
+                //
+                // A form POST never passes shouldOverrideUrlLoading, so it is
+                // the one way a page could take the main frame off the station.
+                // Catch it at commit instead, before anything is injected.
+                if (currentUrl != null && url != null && !url.startsWith("about:")
+                        && !isStationHost(StationStore.hostOf(url))) {
+                    view.stopLoading();
+                    loadFailed = true;
+                    showLoadError("The station's page tried to send the player to another site, so it was stopped.");
+                }
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
+                if (currentUrl == null || (url != null && url.startsWith("about:"))) {
+                    pageLoaded = false; // the blank page left behind by removing the tuned station
+                    return;
+                }
                 pageLoaded = true;
                 if (loadFailed) {
                     // This is the server's error page, not the player. Don't
@@ -304,7 +389,9 @@ public class MainActivity extends Activity {
                     // to.
                     view.clearHistory();
                 }
-                if (helperJs != null) js(helperJs);
+                if (helperJs != null) {
+                    js("window.__swtvBridgeKey=" + jsString(bridgeKey) + ";\n" + helperJs);
+                }
                 // Picking a station is the "play" gesture — dismiss the player's
                 // tap-to-tune gate rather than making the viewer find it.
                 js("window.__swtvAutoTuneIn && __swtvAutoTuneIn()");
@@ -397,6 +484,20 @@ public class MainActivity extends Activity {
                 return blockOffStation(url);
             }
 
+            /**
+             * The WebView's renderer crashed or was killed for memory — common
+             * on 1 GB Fire TV sticks. Returning false here, the default, takes
+             * the whole app down with it. Instead: replace the WebView and go
+             * back to the picker, where picking the station again recovers.
+             */
+            @Override
+            public boolean onRenderProcessGone(WebView view,
+                                               android.webkit.RenderProcessGoneDetail detail) {
+                if (view != web) return true; // an old one, already replaced
+                ui.post(MainActivity.this::recoverFromRendererLoss);
+                return true;
+            }
+
             @Override
             public void onReceivedHttpAuthRequest(WebView view,
                                                   android.webkit.HttpAuthHandler handler,
@@ -434,7 +535,8 @@ public class MainActivity extends Activity {
             }
         });
 
-        root.addView(web, new FrameLayout.LayoutParams(
+        // Index 0: under the picker, also when rebuilt after a renderer loss.
+        root.addView(web, 0, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
     }
 
@@ -450,12 +552,10 @@ public class MainActivity extends Activity {
         stationsPanel = new LinearLayout(this);
         stationsPanel.setOrientation(LinearLayout.VERTICAL);
         stationsPanel.setBackgroundColor(Colors.BG);
-        stationsPanel.setPadding(dp(60), dp(32), dp(60), dp(24));
+        stationsPanel.setPadding(dp(60), dp(30), dp(60), dp(22));
 
-        // Masthead: wordmark on the left, the chip rail on the right. The
-        // OK/HOLD/MENU hint that used to sit under the wordmark is now in the
-        // footer — it is a legend, and a legend belongs at the foot of the page
-        // rather than competing with the masthead for the eye.
+        // Masthead: wordmark on the left; on the right a row of icons, the
+        // focused one named in words beside them.
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
@@ -469,34 +569,65 @@ public class MainActivity extends Activity {
         header.addView(titleView, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        addChip = buildChip("+ ADD STATION", v -> showStationDialog(null));
+        // What the icon under the remote does, written out beside the icons.
+        // The buttons themselves never change size, so nothing in the row
+        // shifts as the remote moves along it.
+        headerCaption = new TextView(this);
+        headerCaption.setTextSize(11);
+        headerCaption.setLetterSpacing(0.16f);
+        headerCaption.setTypeface(Typeface.MONOSPACE);
+        headerCaption.setSingleLine(true);
+        headerCaption.setGravity(Gravity.END);
+        LinearLayout.LayoutParams captionLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        captionLp.rightMargin = dp(16);
+        header.addView(headerCaption, captionLp);
+
+        updateChip = buildChip("UPDATE READY", v -> updates.offerKnown());
+        updateDot = new GradientDrawable();
+        updateDot.setShape(GradientDrawable.OVAL);
+        updateDot.setSize(dp(6), dp(6));
+        updateChip.setCompoundDrawablesWithIntrinsicBounds(updateDot, null, null, null);
+        updateChip.setCompoundDrawablePadding(dp(8));
+        updateChip.setVisibility(View.GONE);
+        header.addView(updateChip, headerChipLp());
+
+        // The masthead's controls are marks — +, a calendar, the theme's sun /
+        // moon / broadcast, a clock, a gear — and the caption beside them says
+        // what the one under the remote is ("SHOWS & SCHEDULE",
+        // "THEME · DARK"), so nothing needs decoding. Settings carries theme
+        // and sleep too, for whoever looks there first.
+        addChip = buildChip("", v -> showStationDialog(null));
+        iconChip(addChip, new ThemeGlyph(dp(14), ThemeGlyph.PLUS), () -> "ADD STATION");
         header.addView(addChip, headerChipLp());
 
-        themeChip = buildChip("", v -> cycleThemeMode());
+        showsChip = buildChip("", v -> showShows());
+        iconChip(showsChip, new ThemeGlyph(dp(14), ThemeGlyph.CALENDAR), () -> "SHOWS & SCHEDULE");
+        header.addView(showsChip, headerChipLp());
+
         themeGlyph = new ThemeGlyph(dp(14));
-        themeGlyph.tint(Colors.MUTED);
-        themeChip.setCompoundDrawablesWithIntrinsicBounds(themeGlyph, null, null, null);
-        themeChip.setPadding(dp(13), dp(7), dp(13), dp(7));
+        themeChip = buildChip("", v -> cycleTheme());
+        iconChip(themeChip, themeGlyph, this::themeChipLabel);
+        refreshThemeChip();
         header.addView(themeChip, headerChipLp());
 
-        npChip = buildChip("NP", v -> toggleNpMinimal());
-        header.addView(npChip, headerChipLp());
+        sleepChip = buildChip("", v -> showSleepDialog());
+        iconChip(sleepChip, new ThemeGlyph(dp(14), ThemeGlyph.CLOCK), this::sleepChipLabel);
+        header.addView(sleepChip, headerChipLp());
 
-        sleepChip = buildChip("SLEEP 6H", v -> showSleepDialog());
-        header.addView(sleepChip, new LinearLayout.LayoutParams(
+        settingsChip = buildChip("", v -> showSettings(null));
+        iconChip(settingsChip, new ThemeGlyph(dp(14), ThemeGlyph.GEAR), () -> "SETTINGS");
+        header.addView(settingsChip, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         LinearLayout.LayoutParams headerLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         headerLp.bottomMargin = dp(16);
         stationsPanel.addView(header, headerLp);
-        updateSleepChip();
-        updateThemeChip();
-        updateNpChip();
+        refreshUpdateChip();
 
         // Masthead separator as a newspaper double rule — a heavy line, a gap,
-        // then a hairline. One 2dp band of full-saturation accent was heavier
-        // than anything it was separating.
+        // then a hairline.
         accentRule = new View(this);
         accentRule.setBackgroundColor(Colors.VERMILION);
         stationsPanel.addView(accentRule, new LinearLayout.LayoutParams(
@@ -508,26 +639,33 @@ public class MainActivity extends Activity {
         hairLp.topMargin = dp(3);
         stationsPanel.addView(hairRule, hairLp);
 
-        // The list and the now-playing panel share the width two to one. Both
-        // live in this row so the panel is full height beside the list rather
-        // than a card stranded under it.
+        // The list and the now-playing panel side by side. The panel has more
+        // of the width than it used to: most people keep one or two stations,
+        // so the list never needed two thirds of the screen, and the panel is
+        // where the song actually is.
         bodyRow = new LinearLayout(this);
         bodyRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams bodyLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
-        bodyLp.topMargin = dp(18);
+        bodyLp.topMargin = dp(16);
         stationsPanel.addView(bodyRow, bodyLp);
 
         listColumn = new LinearLayout(this);
         listColumn.setOrientation(LinearLayout.VERTICAL);
         bodyRow.addView(listColumn, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.MATCH_PARENT, 2f));
+                LinearLayout.LayoutParams.MATCH_PARENT, 1.35f));
 
         stationsListView = new ListView(this);
         stationsListView.setBackgroundColor(Colors.BG);
-        stationsListView.setDivider(new android.graphics.drawable.ColorDrawable(Color.argb(28, 243, 239, 230)));
-        stationsListView.setDividerHeight(dp(1));
-        stationsListView.setSelector(new android.graphics.drawable.ColorDrawable(Color.argb(60, 197, 48, 42)));
+        // Rows are cards with a gap between them, not lines under a rule.
+        stationsListView.setDivider(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+        stationsListView.setDividerHeight(dp(8));
+        // The focus ring is drawn over the row, so the tuned row's own fill
+        // and accent edge still show inside it: where you are and what is
+        // playing are two separate marks that can sit on the same row.
+        stationsListView.setDrawSelectorOnTop(true);
+        stationsListView.setPadding(dp(4), dp(4), dp(4), dp(4));
+        stationsListView.setClipToPadding(false);
         stationsAdapter = new StationAdapter();
         stationsListView.setAdapter(stationsAdapter);
         stationsListView.setOnItemClickListener((parent, view, pos, id) -> openStation(pos));
@@ -539,22 +677,12 @@ public class MainActivity extends Activity {
         listColumn.addView(stationsListView, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // First run lands here rather than on an open dialog with the keyboard
-        // up: nothing has been read yet at that point, and a modal is a poor
-        // first impression of a remote-driven app. The list swaps itself for
-        // this line whenever it's empty, and focus goes to the Add chip so OK
-        // still starts a station in one press.
-        emptyView = new TextView(this);
-        emptyView.setText("NO STATIONS\n\nPress  + ADD STATION  to begin");
-        emptyView.setTextSize(13);
-        emptyView.setLineSpacing(dp(3), 1f);
-        emptyView.setTypeface(Typeface.MONOSPACE);
-        emptyView.setLetterSpacing(0.14f);
-        emptyView.setGravity(Gravity.CENTER_HORIZONTAL);
-        emptyView.setPadding(0, dp(52), 0, 0);
-        listColumn.addView(emptyView, new LinearLayout.LayoutParams(
+        // First run: the address field itself, rather than a line telling the
+        // viewer to go and find a button that opens a dialog with the field in.
+        firstRunView = buildFirstRun();
+        listColumn.addView(firstRunView, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-        stationsListView.setEmptyView(emptyView);
+        stationsListView.setEmptyView(firstRunView);
 
         // --- now-playing panel (right column) -----------------------------
         npPanel = new LinearLayout(this);
@@ -563,13 +691,14 @@ public class MainActivity extends Activity {
         npBgDrawable.setColor(Color.TRANSPARENT);
         npBgDrawable.setStroke(dp(1), Color.argb(45, 243, 239, 230));
         npPanel.setBackground(npBgDrawable);
-        npPanel.setPadding(dp(20), dp(20), dp(20), dp(20));
+        npPanel.setPadding(dp(20), dp(18), dp(20), dp(18));
         LinearLayout.LayoutParams npPanelLp = new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.MATCH_PARENT, 1f);
-        npPanelLp.leftMargin = dp(32);
+        npPanelLp.leftMargin = dp(28);
         bodyRow.addView(npPanel, npPanelLp);
 
-        // 1. Caption row: the pulsing lamp beside NOW PLAYING, over a hairline.
+        // 1. Caption row: the pulsing lamp and NOW PLAYING on the left, the DJ
+        //    on the right, over a hairline.
         LinearLayout labelRow = new LinearLayout(this);
         labelRow.setOrientation(LinearLayout.HORIZONTAL);
         labelRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -581,8 +710,8 @@ public class MainActivity extends Activity {
         dot.setColor(Colors.VERMILION);
         onAirDot.setBackground(dot);
         onAirDot.setVisibility(View.INVISIBLE);
-        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(5), dp(5));
-        dotLp.rightMargin = dp(7);
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(6), dp(6));
+        dotLp.rightMargin = dp(8);
         labelRow.addView(onAirDot, dotLp);
 
         onAirPulse = android.animation.ObjectAnimator.ofFloat(onAirDot, "alpha", 1f, 0.3f);
@@ -593,10 +722,28 @@ public class MainActivity extends Activity {
         npLabel = new TextView(this);
         npLabel.setText("NOW PLAYING");
         npLabel.setTextColor(Colors.VERMILION);
-        npLabel.setTextSize(8);
+        npLabel.setTextSize(11);
         npLabel.setTypeface(Typeface.MONOSPACE);
-        npLabel.setLetterSpacing(0.32f);
+        npLabel.setLetterSpacing(0.24f);
+        npLabel.setSingleLine(true);
         labelRow.addView(npLabel);
+
+        // Show/DJ, when the station's API names one. GONE otherwise — nothing
+        // here is scraped off the page to fill it in.
+        npShowName = new TextView(this);
+        npShowName.setTextSize(11);
+        npShowName.setTypeface(Typeface.MONOSPACE);
+        npShowName.setLetterSpacing(0.16f);
+        npShowName.setSingleLine(true);
+        npShowName.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        npShowName.setGravity(Gravity.END);
+        npShowName.setVisibility(View.GONE);
+        npShowRow = npShowName;
+        LinearLayout.LayoutParams showLp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        showLp.leftMargin = dp(12);
+        labelRow.addView(npShowName, showLp);
+
         npPanel.addView(labelRow, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -604,35 +751,15 @@ public class MainActivity extends Activity {
         npPanel.addView(npCaptionRule, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
 
-        // 2. Show/DJ, when the station's API names one. GONE otherwise — see
-        //    the poller; nothing here is scraped off the page to fill it in.
-        LinearLayout showRow = new LinearLayout(this);
-        showRow.setOrientation(LinearLayout.HORIZONTAL);
-        showRow.setGravity(Gravity.CENTER_VERTICAL);
-        showRow.setVisibility(View.GONE);
-        npShowRow = showRow;
-
-        android.widget.ImageView mic = new android.widget.ImageView(this);
-        micGlyph = new MicGlyph(dp(12));
-        mic.setImageDrawable(micGlyph);
-        LinearLayout.LayoutParams micLp = new LinearLayout.LayoutParams(dp(12), dp(12));
-        micLp.rightMargin = dp(7);
-        showRow.addView(mic, micLp);
-
-        npShowName = new TextView(this);
-        npShowName.setTextSize(8);
-        npShowName.setTypeface(Typeface.MONOSPACE);
-        npShowName.setLetterSpacing(0.18f);
-        npShowName.setSingleLine(true);
-        npShowName.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        showRow.addView(npShowName);
-
-        LinearLayout.LayoutParams showLp = new LinearLayout.LayoutParams(
+        // 2. Cover beside the words, so the panel's extra width goes to a
+        //    bigger title rather than to air either side of a centred square.
+        LinearLayout artRow = new LinearLayout(this);
+        artRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams artRowLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        showLp.topMargin = dp(12);
-        npPanel.addView(showRow, showLp);
+        artRowLp.topMargin = dp(16);
+        npPanel.addView(artRow, artRowLp);
 
-        // 3. Cover art: a centred square, empty until the first cover lands.
         npArt = new android.widget.ImageView(this);
         npArt.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
         artBgDrawable = new GradientDrawable();
@@ -640,43 +767,43 @@ public class MainActivity extends Activity {
         artBgDrawable.setStroke(dp(1), Color.argb(38, 243, 239, 230));
         npArt.setBackground(artBgDrawable);
         npArt.setClipToOutline(true);
-        LinearLayout.LayoutParams artLp = new LinearLayout.LayoutParams(dp(150), dp(150));
-        artLp.gravity = Gravity.CENTER_HORIZONTAL;
-        artLp.topMargin = dp(12);
-        npPanel.addView(npArt, artLp);
+        artRow.addView(npArt, new LinearLayout.LayoutParams(dp(118), dp(118)));
 
-        // 4. Title block.
+        LinearLayout words = new LinearLayout(this);
+        words.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams wordsLp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        wordsLp.leftMargin = dp(16);
+        artRow.addView(words, wordsLp);
+
         nowPlayingText = new TextView(this);
         nowPlayingText.setText("nothing tuned yet");
         nowPlayingText.setTextColor(Colors.INK);
-        nowPlayingText.setTextSize(14);
+        nowPlayingText.setTextSize(18);
         nowPlayingText.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
-        nowPlayingText.setSingleLine(true);
+        nowPlayingText.setMaxLines(2);
         nowPlayingText.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        titleLp.topMargin = dp(11);
-        npPanel.addView(nowPlayingText, titleLp);
+        words.addView(nowPlayingText);
 
         npArtist = new TextView(this);
         npArtist.setText("pick a station to tune in");
         npArtist.setTextColor(Colors.MUTED);
-        npArtist.setTextSize(10);
+        npArtist.setTextSize(14);
         npArtist.setTypeface(Typeface.MONOSPACE);
-        npArtist.setSingleLine(true);
+        npArtist.setMaxLines(2);
         npArtist.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        npArtist.setPadding(0, dp(3), 0, 0);
-        npPanel.addView(npArtist);
+        npArtist.setPadding(0, dp(6), 0, 0);
+        words.addView(npArtist);
 
         npAlbum = new TextView(this);
-        npAlbum.setTextSize(8);
+        npAlbum.setTextSize(11);
         npAlbum.setTypeface(Typeface.MONOSPACE);
-        npAlbum.setSingleLine(true);
+        npAlbum.setMaxLines(2);
         npAlbum.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        npAlbum.setPadding(0, dp(3), 0, 0);
-        npPanel.addView(npAlbum);
+        npAlbum.setPadding(0, dp(6), 0, 0);
+        words.addView(npAlbum);
 
-        // 5. Everything below is pinned to the bottom of the panel.
+        // 3. Everything below is pinned to the bottom of the panel.
         View spacer = new View(this);
         npPanel.addView(spacer, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -685,14 +812,14 @@ public class MainActivity extends Activity {
         npPanel.addView(npFootRule, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
 
-        // 6. Foot: transport, what it is playing, and the level meter.
+        // 4. Foot: transport, what it is playing and for how long, the meter.
         LinearLayout footRow = new LinearLayout(this);
         footRow.setOrientation(LinearLayout.HORIZONTAL);
         footRow.setGravity(Gravity.CENTER_VERTICAL);
-        footRow.setPadding(0, dp(13), 0, 0);
+        footRow.setPadding(0, dp(12), 0, 0);
 
-        playButton = buildPlayButton(dp(35), 14f);
-        LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(dp(35), dp(35));
+        playButton = buildPlayButton(dp(40), 15f);
+        LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(dp(40), dp(40));
         pbLp.rightMargin = dp(12);
         footRow.addView(playButton, pbLp);
 
@@ -700,18 +827,18 @@ public class MainActivity extends Activity {
         footText.setOrientation(LinearLayout.VERTICAL);
 
         npStation = new TextView(this);
-        npStation.setTextSize(8);
+        npStation.setTextSize(12);
         npStation.setTypeface(Typeface.MONOSPACE);
-        npStation.setLetterSpacing(0.1f);
         npStation.setSingleLine(true);
         npStation.setEllipsize(android.text.TextUtils.TruncateAt.END);
         footText.addView(npStation);
 
         npStatus = new TextView(this);
-        npStatus.setTextSize(8);
+        npStatus.setTextSize(11);
         npStatus.setTypeface(Typeface.MONOSPACE);
         npStatus.setSingleLine(true);
         npStatus.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        npStatus.setPadding(0, dp(2), 0, 0);
         footText.addView(npStatus);
 
         footRow.addView(footText, new LinearLayout.LayoutParams(0,
@@ -722,67 +849,6 @@ public class MainActivity extends Activity {
                 new LinearLayout.LayoutParams(panelMeter.intrinsicWidth(), dp(24)));
 
         npPanel.addView(footRow, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        // --- minimal mode strip (replaces the panel when NP is off) --------
-        stripRule = new View(this);
-        LinearLayout.LayoutParams stripRuleLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(1));
-        stripRuleLp.topMargin = dp(14);
-        stationsPanel.addView(stripRule, stripRuleLp);
-
-        minimalStrip = new LinearLayout(this);
-        minimalStrip.setOrientation(LinearLayout.HORIZONTAL);
-        minimalStrip.setGravity(Gravity.CENTER_VERTICAL);
-        minimalStrip.setPadding(0, dp(14), 0, 0);
-
-        stripArt = new android.widget.ImageView(this);
-        stripArt.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
-        stripArtBg = new GradientDrawable();
-        stripArtBg.setColor(Color.rgb(34, 30, 27));
-        stripArtBg.setStroke(dp(1), Color.argb(38, 243, 239, 230));
-        stripArt.setBackground(stripArtBg);
-        stripArt.setClipToOutline(true);
-        LinearLayout.LayoutParams stripArtLp = new LinearLayout.LayoutParams(dp(68), dp(68));
-        stripArtLp.rightMargin = dp(16);
-        minimalStrip.addView(stripArt, stripArtLp);
-
-        stripPlay = buildPlayButton(dp(46), 19f);
-        LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(dp(46), dp(46));
-        spLp.rightMargin = dp(16);
-        minimalStrip.addView(stripPlay, spLp);
-
-        LinearLayout stripText = new LinearLayout(this);
-        stripText.setOrientation(LinearLayout.VERTICAL);
-
-        stripCaption = new TextView(this);
-        stripCaption.setText("NOW PLAYING");
-        stripCaption.setTextSize(9);
-        stripCaption.setTypeface(Typeface.MONOSPACE);
-        stripCaption.setLetterSpacing(0.28f);
-        stripCaption.setSingleLine(true);
-        stripCaption.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        stripText.addView(stripCaption);
-
-        stripTrack = new TextView(this);
-        stripTrack.setText("nothing tuned yet");
-        stripTrack.setTextSize(19);
-        stripTrack.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
-        stripTrack.setSingleLine(true);
-        stripTrack.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        stripTrack.setPadding(0, dp(2), 0, 0);
-        stripText.addView(stripTrack);
-
-        minimalStrip.addView(stripText, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        stripMeter = new LevelMeter(this, dp(3), dp(3));
-        LinearLayout.LayoutParams smLp =
-                new LinearLayout.LayoutParams(stripMeter.intrinsicWidth(), dp(24));
-        smLp.leftMargin = dp(16);
-        minimalStrip.addView(stripMeter, smLp);
-
-        stationsPanel.addView(minimalStrip, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // --- footer -------------------------------------------------------
@@ -797,30 +863,29 @@ public class MainActivity extends Activity {
         footer.setGravity(Gravity.CENTER_VERTICAL);
         footer.setPadding(0, dp(9), 0, 0);
 
-        noteView = footLabel("an unofficial community player for Subwave stations", 0f);
-        footer.addView(noteView, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        // The legend the masthead used to carry. Centre it by giving the two
-        // ends equal weight rather than by measuring anything.
-        //
-        // It no longer promises MENU. The Google TV Streamer's remote has no
-        // menu button at all, so a legend naming it was instructions for a key
-        // a viewer may not own — and everything that menu offers on this screen
-        // is on a chip or on BACK anyway.
-        footHint = footLabel("OK TUNE IN · HOLD OK FOR OPTIONS · BACK TWICE TO EXIT", 0.14f);
-        footer.addView(footHint, new LinearLayout.LayoutParams(
+        noteView = footLabel("a community player for Subwave stations", 0f);
+        footer.addView(noteView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        // The legend takes the space between the two ends and centres itself
+        // in it, so the note — the line that says what this is — is
+        // never the part cut off. It doesn't promise MENU: the Google TV
+        // Streamer's remote has none.
+        footHint = footLabel("OK TUNE IN · HOLD OK FOR OPTIONS · BACK TWICE TO EXIT", 0.08f);
+        footHint.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        hintLp.leftMargin = dp(16);
+        hintLp.rightMargin = dp(16);
+        footer.addView(footHint, hintLp);
+
         footVersion = footLabel(appVersion(), 0f);
-        footVersion.setGravity(Gravity.END);
-        footer.addView(footVersion, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        footer.addView(footVersion, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         stationsPanel.addView(footer, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        applyNpMinimal();
         stationsPanel.setVisibility(View.GONE);
         root.addView(stationsPanel, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -832,6 +897,96 @@ public class MainActivity extends Activity {
         applyPalette();
         applyPaletteToRows();
     }
+
+    /* ---- first run ---------------------------------------------------- */
+
+    private LinearLayout buildFirstRun() {
+        LinearLayout v = new LinearLayout(this);
+        v.setOrientation(LinearLayout.VERTICAL);
+        v.setGravity(Gravity.CENTER_VERTICAL);
+        v.setPadding(dp(4), 0, dp(12), dp(24));
+
+        firstRunTitle = new TextView(this);
+        firstRunTitle.setText("Add your station");
+        firstRunTitle.setTextSize(26);
+        firstRunTitle.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+        v.addView(firstRunTitle);
+
+        firstRunBody = new TextView(this);
+        firstRunBody.setText("Type the address you open your Subwave station at. "
+                + "Wave TV fills in the name for you.");
+        firstRunBody.setTextSize(13);
+        firstRunBody.setTypeface(Typeface.MONOSPACE);
+        firstRunBody.setLineSpacing(dp(3), 1f);
+        firstRunBody.setPadding(0, dp(10), 0, 0);
+        v.addView(firstRunBody);
+
+        firstRunCaption = new TextView(this);
+        firstRunCaption.setText("STATION ADDRESS");
+        firstRunCaption.setTextSize(11);
+        firstRunCaption.setTypeface(Typeface.MONOSPACE);
+        firstRunCaption.setLetterSpacing(0.16f);
+        firstRunCaption.setPadding(0, dp(20), 0, dp(8));
+        v.addView(firstRunCaption);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        firstRunField = dlgField("radio.example.com  or  192.168.1.x:7700");
+        firstRunField.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
+        firstRunField.setOnEditorActionListener((tv, actionId, ev) -> {
+            boolean go = actionId == android.view.inputmethod.EditorInfo.IME_ACTION_GO
+                    || actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+                    || (ev != null && ev.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                            && ev.getAction() == KeyEvent.ACTION_DOWN);
+            if (go) { tuneFirstStation(); return true; }
+            return false;
+        });
+        row.addView(firstRunField, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        android.widget.Button tune = buildChip("TUNE IN", v2 -> tuneFirstStation());
+        tune.setPadding(dp(18), dp(11), dp(18), dp(11));
+        LinearLayout.LayoutParams tuneLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tuneLp.leftMargin = dp(10);
+        row.addView(tune, tuneLp);
+        v.addView(row);
+
+        firstRunHint = new TextView(this);
+        firstRunHint.setText("Press OK to open the keyboard. You can add more stations later "
+                + "with + ADD STATION.");
+        firstRunHint.setTextSize(11);
+        firstRunHint.setTypeface(Typeface.MONOSPACE);
+        firstRunHint.setLineSpacing(dp(2), 1f);
+        firstRunHint.setPadding(0, dp(12), 0, 0);
+        v.addView(firstRunHint);
+        return v;
+    }
+
+    /**
+     * Save what was typed on the first-run screen and tune straight in.
+     * A typed scheme is honoured; without one, an address that looks like
+     * it's on the home network gets http (LAN stations rarely have a
+     * certificate) and anything else https.
+     */
+    private void tuneFirstStation() {
+        String typed = firstRunField.getText().toString().trim();
+        boolean https;
+        if (typed.regionMatches(true, 0, "https://", 0, 8)) https = true;
+        else if (typed.regionMatches(true, 0, "http://", 0, 7)) https = false;
+        else https = !StationStore.looksLocal(typed);
+        String host = typed.replaceFirst("(?i)^https?://", "");
+        String problem = StationStore.addressProblem(host);
+        if (problem != null) {
+            Toast.makeText(this, problem, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        hideKeyboardFrom(firstRunField);
+        firstRunField.setText("");
+        saveStation(null, "", host, https);
+        openStation(stations.size() - 1);
+    }
+
 
     /* ------------------------------------------------------------------ */
     /* Station colour scheme                                               */
@@ -871,9 +1026,16 @@ public class MainActivity extends Activity {
     private void stylePlayButton(android.widget.Button b, boolean focused) {
         GradientDrawable bg = playBgs.get(b);
         if (bg == null) return;
-        bg.setColor(focused ? palette.accent : Colors.withAlpha(palette.accent, 56));
-        bg.setStroke(dp(2), palette.accent);
-        b.setTextColor(focused ? palette.onAccent : palette.ink);
+        // The same treatment as every other control: lit only under the
+        // remote. At rest it was ringed in the accent, which on the first-run
+        // screen made it look selected alongside the address field.
+        if (focused) {
+            Sheet.focusLook(this, b, bg, palette.bg, palette);
+        } else {
+            bg.setColor(Colors.blend(palette.bg, palette.accent, 0.18f));
+            bg.setStroke(0, Color.TRANSPARENT);
+            b.setTextColor(palette.ink);
+        }
     }
 
     private void stylePlayButtons() {
@@ -884,7 +1046,7 @@ public class MainActivity extends Activity {
     private TextView footLabel(String text, float letterSpacing) {
         TextView t = new TextView(this);
         t.setText(text);
-        t.setTextSize(7);
+        t.setTextSize(10);
         t.setTypeface(Typeface.MONOSPACE);
         t.setTextColor(Colors.withAlpha(Colors.MUTED, 150));
         if (letterSpacing > 0) t.setLetterSpacing(letterSpacing);
@@ -893,69 +1055,24 @@ public class MainActivity extends Activity {
         return t;
     }
 
-    /* ---- minimal mode ------------------------------------------------- */
-
-    private boolean npMinimal() {
-        return prefs().getBoolean(KEY_NP_MINIMAL, false);
-    }
-
-    private void toggleNpMinimal() {
-        prefs().edit().putBoolean(KEY_NP_MINIMAL, !npMinimal()).apply();
-        updateNpChip();
-        applyNpMinimal();
-    }
-
-    private void updateNpChip() {
-        if (npChip == null) return;
-        boolean min = npMinimal();
-        npChip.setContentDescription(min
-                ? "Now playing: compact. Press to show the full panel"
-                : "Now playing: full panel. Press to shrink it to a strip");
-        // The chip reads as the state it is IN, not the state it would go to:
-        // a control that labels its own future is the one people press twice.
-        npChip.setAlpha(min ? 0.55f : 1f);
-    }
-
-    /**
-     * Swap between the full right-hand panel and the one-line strip. Focus is
-     * moved off whatever is about to be hidden — a focused View that goes GONE
-     * hands focus back to the top of the window, which on this screen means the
-     * viewer's place in the station list is lost.
-     */
-    private void applyNpMinimal() {
-        if (npPanel == null) return;
-        boolean min = npMinimal();
-        if (min && (npPanel.hasFocus() || playButton.hasFocus())
-                || !min && minimalStrip.hasFocus()) {
-            // An empty ListView cannot take focus, so on a first run with no
-            // stations this would otherwise leave the remote with nowhere to go.
-            if (stations.isEmpty()) npChip.requestFocus();
-            else stationsListView.requestFocus();
-        }
-        npPanel.setVisibility(min ? View.GONE : View.VISIBLE);
-        minimalStrip.setVisibility(min ? View.VISIBLE : View.GONE);
-        stripRule.setVisibility(min ? View.VISIBLE : View.GONE);
-        // Nothing hidden should be animating.
-        if (panelMeter != null) panelMeter.setRunning(!min && audioLive);
-        if (stripMeter != null) stripMeter.setRunning(min && audioLive);
-    }
-
-    /** Start or stop whichever meter is currently on screen. */
+    /** The level meter claims that sound is coming out, so it runs only while it is. */
     private void setMetersRunning(boolean running) {
-        boolean min = npMinimal();
-        if (panelMeter != null) panelMeter.setRunning(running && !min);
-        if (stripMeter != null) stripMeter.setRunning(running && min);
+        if (panelMeter != null) panelMeter.setRunning(running);
     }
+
+    /* ---- the station list --------------------------------------------- */
 
     /** The views of one list row, held so a rebind doesn't rebuild them. */
     private static class Row {
         final LinearLayout view;
-        final TextView num, name, status;
+        final TextView num, name, detail, status;
         final View dot;
-        Row(LinearLayout view, TextView num, TextView name, View dot, TextView status) {
+        Row(LinearLayout view, TextView num, TextView name, TextView detail,
+            View dot, TextView status) {
             this.view = view;
             this.num = num;
             this.name = name;
+            this.detail = detail;
             this.dot = dot;
             this.status = status;
         }
@@ -966,62 +1083,66 @@ public class MainActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(6), dp(13), dp(6), dp(13));
+        row.setPadding(dp(16), dp(12), dp(18), dp(12));
+        row.setMinimumHeight(dp(66));
 
         TextView num = new TextView(this);
-        num.setTextSize(10);
+        num.setTextSize(11);
         num.setTypeface(Typeface.MONOSPACE);
-        row.addView(num, new LinearLayout.LayoutParams(dp(36),
+        row.addView(num, new LinearLayout.LayoutParams(dp(34),
                 ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        LinearLayout names = new LinearLayout(this);
+        names.setOrientation(LinearLayout.VERTICAL);
+        row.addView(names, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
         TextView name = new TextView(this);
-        name.setTextSize(15);
+        name.setTextSize(18);
         name.setSingleLine(true);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         name.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
-        row.addView(name, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        names.addView(name);
 
-        // Status carries as little as it can: a live station is a green lamp
-        // and nothing else, because "ON AIR" on every row of a list of on-air
-        // stations is a column of noise. Only the one you are tuned to earns a
-        // word, and only a station that ISN'T answering earns a sentence.
-        // Caption first, lamp last, both hugging the right edge. The lamp is
-        // the thing being scanned down the list from across a room, so it holds
-        // one vertical line whether or not the row beside it says anything —
-        // which a fixed-width status column with the lamp inside it would not.
+        // What the row is doing, under its name: the song on the tuned
+        // station, or why a station isn't answering. Nothing on a row that is
+        // simply available — a line of "ready" under every name is noise.
+        TextView detail = new TextView(this);
+        detail.setTextSize(12);
+        detail.setTypeface(Typeface.MONOSPACE);
+        detail.setSingleLine(true);
+        detail.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        detail.setPadding(0, dp(3), 0, 0);
+        names.addView(detail);
+
         TextView status = new TextView(this);
-        status.setTextSize(8);
+        status.setTextSize(11);
         status.setTypeface(Typeface.MONOSPACE);
-        status.setLetterSpacing(0.2f);
+        status.setLetterSpacing(0.16f);
         status.setGravity(Gravity.END);
         status.setSingleLine(true);
-        row.addView(status, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        statusLp.leftMargin = dp(12);
+        row.addView(status, statusLp);
 
+        // The lamp: filled green for a station that answers, an empty ring
+        // for one that doesn't — a difference of shape as well as colour,
+        // so it reads for anyone who can't tell the colours apart.
         View dot = new View(this);
-        GradientDrawable d = new GradientDrawable();
-        d.setShape(GradientDrawable.OVAL);
-        d.setColor(ON_AIR_GREEN);
-        dot.setBackground(d);
-        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(5), dp(5));
-        dotLp.leftMargin = dp(9);
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(8), dp(8));
+        dotLp.leftMargin = dp(10);
         row.addView(dot, dotLp);
 
-        Row r = new Row(row, num, name, dot, status);
+        Row r = new Row(row, num, name, detail, dot, status);
         row.setTag(r);
         return r;
     }
 
     /**
-     * The station list, read straight from `stations`.
-     *
-     * It used to be an ArrayAdapter over a parallel list of names, while
-     * getView reached into `stations` for everything except the name — two
-     * lists that had to be kept in step by hand, with an IndexOutOfBounds
-     * waiting on any path that updated one and not the other. One source
-     * removes the question. Rows are recycled rather than rebuilt, so holding
-     * a direction on the D-pad no longer allocates six views per step.
+     * The station list, read straight from `stations`. Rows are recycled
+     * rather than rebuilt, so holding a direction on the D-pad doesn't
+     * allocate a row's worth of views per step.
      */
     private class StationAdapter extends android.widget.BaseAdapter {
         @Override public int getCount() { return stations.size(); }
@@ -1032,26 +1153,38 @@ public class MainActivity extends Activity {
         public View getView(int position, View convertView, ViewGroup parent) {
             Row r = convertView != null ? (Row) convertView.getTag() : buildRow();
             Station st = stations.get(position);
-            boolean playing = st.url.equals(currentUrl);
+            boolean tuned = st.url.equals(currentUrl);
             boolean offline = unreachable.contains(st.url);
 
-            r.num.setText(String.format(Locale.US, "%02d", position + 1));
-            r.num.setTextColor(playing ? tunedInk() : Colors.withAlpha(palette.muted, 140));
+            r.view.setBackground(tuned ? tunedRowBg() : rowBg());
 
-            // Deliberately name-only: a private station's address is a secret
-            // worth keeping, and this screen is the one most likely to end up
-            // in a screenshot. The address stays reachable via hold-OK > Edit.
+            r.num.setText(String.format(Locale.US, "%02d", position + 1));
+            r.num.setTextColor(tuned ? tunedInk() : Colors.withAlpha(palette.muted, 160));
+
+            // Name, never the address: a private station's address is worth
+            // keeping out of a screenshot of this screen. It stays reachable
+            // via hold-OK > Edit.
             r.name.setText(st.name);
             r.name.setTextColor(offline ? palette.muted : palette.ink);
 
-            // INVISIBLE, not GONE: the lamp keeps its space so OFF AIR lands in
-            // the same column as TUNED instead of jumping 14dp to the right.
-            r.dot.setVisibility(offline ? View.INVISIBLE : View.VISIBLE);
-            r.status.setText(offline ? "OFF AIR" : (playing ? "TUNED" : ""));
-            // Off air stays at full `muted` rather than something dimmer: it is
-            // the row someone is squinting at from ten feet away to work out
-            // why their station is missing.
-            r.status.setTextColor(offline ? palette.muted : tunedInk());
+            String detail = offline ? "can't reach it right now"
+                    : tuned && !tunedTrackLine.isEmpty() ? tunedTrackLine : "";
+            r.detail.setText(detail);
+            r.detail.setTextColor(palette.muted);
+            r.detail.setVisibility(detail.isEmpty() ? View.GONE : View.VISIBLE);
+
+            r.status.setText(offline ? "OFFLINE" : tuned ? (audioLive ? "PLAYING" : "TUNED") : "");
+            r.status.setTextColor(offline ? palette.muted : palette.ink);
+
+            GradientDrawable lamp = new GradientDrawable();
+            lamp.setShape(GradientDrawable.OVAL);
+            if (offline) {
+                lamp.setColor(Color.TRANSPARENT);
+                lamp.setStroke(dp(2), palette.muted);
+            } else {
+                lamp.setColor(ON_AIR_GREEN);
+            }
+            r.dot.setBackground(lamp);
             return r.view;
         }
     }
@@ -1073,34 +1206,71 @@ public class MainActivity extends Activity {
         return Colors.blend(palette.accentText, palette.ink, 0.6f);
     }
 
+    /** A row at rest: a card one step off the page. */
+    private android.graphics.drawable.Drawable rowBg() {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(palette.surface);
+        bg.setCornerRadius(dp(4));
+        return bg;
+    }
+
     /**
-     * The focused row: a solid accent rule down its leading edge with a tinted
-     * panel beside it, instead of a full-bleed slab of accent.
+     * The tuned row: a solid accent rule down its leading edge with a tinted
+     * panel beside it. This marks what is PLAYING; where the remote is gets
+     * the ring (rowSelector), so the two never have to share one mark.
      *
      * Built by stacking rather than insetting from the right, because that
      * would need the row's width: the accent fills the whole bounds and the
      * opaque panel is inset from the left, so the accent only shows in the
-     * strip the panel doesn't cover. Per-corner radii keep it square where it
-     * meets the rule and rounded at the open end.
+     * strip the panel doesn't cover.
      */
-    private android.graphics.drawable.Drawable rowSelector() {
+    private android.graphics.drawable.Drawable tunedRowBg() {
         GradientDrawable edge = new GradientDrawable();
         edge.setColor(palette.accent);
-
         GradientDrawable panel = new GradientDrawable();
-        // The spec's accent-at-alpha-36, but composited against the background
-        // here rather than left translucent: this layer sits ON TOP of the
-        // solid accent edge, so a see-through fill would let the full-strength
-        // accent bleed across the whole row instead of just the rule.
-        panel.setColor(Colors.blend(palette.bg, palette.accent, 36 / 255f));
-
+        panel.setColor(Colors.blend(palette.bg, palette.accent, 40 / 255f));
+        float r = dp(4);
+        panel.setCornerRadii(new float[]{0, 0, r, r, r, r, 0, 0});
         android.graphics.drawable.LayerDrawable sel =
                 new android.graphics.drawable.LayerDrawable(
                         new android.graphics.drawable.Drawable[]{edge, panel});
-        sel.setLayerInset(1, dp(3), 0, 0, 0);
+        sel.setLayerInset(1, dp(4), 0, 0, 0);
         return sel;
     }
 
+    /**
+     * Where the remote is: a ring in the accent, drawn over the row — but only
+     * while the list actually has the remote. A ListView draws its selector
+     * whenever a row is selected, focused or not, so a plain drawable here
+     * left a ring on the list while a masthead chip was lit too: two things
+     * claiming to be under the remote at once. The list's own drawable state
+     * reaches the selector, so a state list can tell.
+     */
+    private android.graphics.drawable.Drawable rowSelector() {
+        GradientDrawable ring = new GradientDrawable();
+        ring.setColor(Color.TRANSPARENT);
+        ring.setStroke(dp(3), palette.accent);
+        ring.setCornerRadius(dp(5));
+        android.graphics.drawable.StateListDrawable sel =
+                new android.graphics.drawable.StateListDrawable();
+        sel.addState(new int[]{android.R.attr.state_focused}, ring);
+        sel.addState(new int[]{}, new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+        return sel;
+    }
+
+    /**
+     * "Title — Artist" for the tuned station's row, or empty. Kept apart from
+     * the panel's views so the row can be rebound at any time without
+     * reaching into them.
+     */
+    private String tunedTrackLine = "";
+
+    private void setTunedTrackLine(String line) {
+        if (line == null) line = "";
+        if (line.equals(tunedTrackLine)) return;
+        tunedTrackLine = line;
+        if (stationsVisible()) stationsAdapter.notifyDataSetChanged();
+    }
 
     /**
      * Paint the picker from the current palette. Called every frame of the
@@ -1113,8 +1283,21 @@ public class MainActivity extends Activity {
         stationsListView.setBackgroundColor(palette.bg);
 
         titleView.setTextColor(palette.ink);
+        if (headerCaption != null) headerCaption.setTextColor(palette.accentText);
         accentRule.setBackgroundColor(palette.accent);
-        if (emptyView != null) emptyView.setTextColor(palette.muted);
+        if (firstRunTitle != null) {
+            firstRunTitle.setTextColor(palette.ink);
+            firstRunBody.setTextColor(palette.muted);
+            firstRunCaption.setTextColor(palette.muted);
+            firstRunHint.setTextColor(Colors.withAlpha(palette.muted, 170));
+            firstRunField.setTextColor(palette.ink);
+            firstRunField.setHintTextColor(Colors.withAlpha(palette.muted, 130));
+            GradientDrawable fb = (GradientDrawable) firstRunField.getBackground();
+            fb.setColor(Colors.blend(palette.bg, palette.ink, 0.06f));
+            fb.setStroke(dp(firstRunField.hasFocus() ? 2 : 1), firstRunField.hasFocus()
+                    ? palette.accent : Colors.withAlpha(palette.ink, 90));
+        }
+        if (updateDot != null) updateDot.setColor(palette.accent);
 
         // Every hairline on the screen comes off the ink, never a literal —
         // hardcoding the dark scheme's near-white here is what used to make the
@@ -1122,7 +1305,6 @@ public class MainActivity extends Activity {
         int hair = Colors.withAlpha(palette.ink, 45);
         if (hairRule != null) hairRule.setBackgroundColor(hair);
         if (npRule != null) npRule.setBackgroundColor(hair);
-        if (stripRule != null) stripRule.setBackgroundColor(hair);
         if (npCaptionRule != null) {
             npCaptionRule.setBackgroundColor(Colors.withAlpha(palette.ink, 35));
         }
@@ -1131,8 +1313,6 @@ public class MainActivity extends Activity {
         if (noteView != null) noteView.setTextColor(footInk);
         if (footHint != null) footHint.setTextColor(footInk);
         if (footVersion != null) footVersion.setTextColor(footInk);
-        if (themeGlyph != null) themeGlyph.tint(
-                themeChip.hasFocus() ? palette.ink : palette.muted);
 
         // The panel is an outline over the page, not a filled card.
         npBgDrawable.setColor(Color.TRANSPARENT);
@@ -1141,10 +1321,6 @@ public class MainActivity extends Activity {
         int artStroke = Colors.withAlpha(palette.ink, 38);
         artBgDrawable.setColor(artFill);
         artBgDrawable.setStroke(dp(1), artStroke);
-        if (stripArtBg != null) {
-            stripArtBg.setColor(artFill);
-            stripArtBg.setStroke(dp(1), artStroke);
-        }
 
         npLabel.setTextColor(palette.accentText);
         nowPlayingText.setTextColor(currentUrl == null ? palette.muted : palette.ink);
@@ -1153,24 +1329,20 @@ public class MainActivity extends Activity {
         npStation.setTextColor(Colors.blend(palette.ink, palette.muted, 0.5f));
         npStatus.setTextColor(palette.muted);
         if (npShowName != null) npShowName.setTextColor(tunedInk());
-        if (micGlyph != null) micGlyph.tint(palette.accentText);
-        if (stripCaption != null) stripCaption.setTextColor(palette.accentText);
-        if (stripTrack != null) {
-            stripTrack.setTextColor(currentUrl == null ? palette.muted : palette.ink);
-        }
         if (panelMeter != null) panelMeter.tint(palette.accent);
-        if (stripMeter != null) stripMeter.tint(palette.accent);
         ((GradientDrawable) onAirDot.getBackground()).setColor(palette.accent);
 
         stylePlayButtons();
         for (android.widget.Button c : chips) styleChip(c, c.hasFocus());
+        // The settings page, if open, follows the fade too.
+        if (settingsPanel != null) {
+            settingsPanel.setBackgroundColor(palette.bg);
+            restyleSettingButtons();
+        }
     }
 
     /** The row-level colours, applied once rather than per animation frame. */
     private void applyPaletteToRows() {
-        stationsListView.setDivider(new android.graphics.drawable.ColorDrawable(
-                Colors.withAlpha(palette.ink, 30)));
-        stationsListView.setDividerHeight(dp(1));
         stationsListView.setSelector(rowSelector());
         stationsAdapter.notifyDataSetChanged();
     }
@@ -1187,6 +1359,8 @@ public class MainActivity extends Activity {
             palette = target;
             applyPalette();
             applyPaletteToRows();
+            if (settingsVisible()) showSettings(null); // repaint its text too
+            if (showsVisible()) repaintShows();
             return;
         }
         if (paletteAnim != null) paletteAnim.cancel();
@@ -1217,6 +1391,10 @@ public class MainActivity extends Activity {
                 palette = target;
                 applyPalette();
                 applyPaletteToRows();
+                // Titles and rules on the settings page are drawn once; redraw
+                // it in the settled colours, keeping the remote where it was.
+                if (settingsVisible()) showSettings(null);
+                if (showsVisible()) repaintShows();
             }
         });
         paletteAnim.start();
@@ -1224,29 +1402,6 @@ public class MainActivity extends Activity {
 
     private String themeMode() {
         return prefs().getString(KEY_THEME_MODE, THEME_STATION);
-    }
-
-    /** Cycles dark → light → station, so one button covers all three. */
-    private void cycleThemeMode() {
-        String m = themeMode();
-        String next = THEME_DARK.equals(m) ? THEME_LIGHT
-                : THEME_LIGHT.equals(m) ? THEME_STATION
-                : THEME_DARK;
-        prefs().edit().putString(KEY_THEME_MODE, next).apply();
-        updateThemeChip();
-        refreshPalette();
-    }
-
-    private void updateThemeChip() {
-        if (themeChip == null) return;
-        String m = themeMode();
-        if (themeGlyph != null) {
-            themeGlyph.set(THEME_DARK.equals(m) ? ThemeGlyph.MOON
-                    : THEME_LIGHT.equals(m) ? ThemeGlyph.SUN : ThemeGlyph.STATION);
-            themeGlyph.tint(themeChip.hasFocus() ? palette.ink : palette.muted);
-        }
-        themeChip.setContentDescription(THEME_DARK.equals(m) ? "Dark theme"
-                : THEME_LIGHT.equals(m) ? "Light theme" : "Match the station's theme");
     }
 
     /** Repaint for whichever scheme is selected. */
@@ -1363,6 +1518,10 @@ public class MainActivity extends Activity {
          */
         boolean hasTrack;
         String title, artist, album, year, coverId, show, bitrate;
+        /** The name in `show` is the DJ's, not a programme's: "with Dalia". */
+        boolean showIsDj;
+        /** The programme on air by the station's own account, or empty. */
+        String activeShow = "";
     }
 
     /**
@@ -1411,6 +1570,9 @@ public class MainActivity extends Activity {
                     NowPlaying np = readNowPlaying(base);
                     ui.post(() -> {
                         if (!stationsVisible()) return;
+                        // Switched station while this was in flight: don't
+                        // paint the old one's track under the new one's name.
+                        if (!stationUrl.equals(currentUrl)) return;
                         if (np != null) {
                             npMisses = 0;
                             npPollSucceeded();
@@ -1476,11 +1638,15 @@ public class MainActivity extends Activity {
             np.bitrate = kbps(optText(track, "bitrate"));
             if (np.bitrate.isEmpty()) np.bitrate = kbps(optText(o, "bitrate"));
             JSONObject dj = o.optJSONObject("dj");
-            JSONObject show = o.optJSONObject("show");
+            // Subwave publishes the programme as activeShow; "show" is what
+            // this read before, which no station sends, so a programme with
+            // no DJ named never appeared.
+            JSONObject show = o.optJSONObject("activeShow");
+            if (show == null) show = o.optJSONObject("show");
+            if (show != null) np.activeShow = show.optString("name", "");
             if (dj != null) np.show = dj.optString("name", "");
-            if ((np.show == null || np.show.isEmpty()) && show != null) {
-                np.show = show.optString("name", "");
-            }
+            np.showIsDj = np.show != null && !np.show.isEmpty();
+            if (!np.showIsDj && show != null) np.show = show.optString("name", "");
             return np;
         } catch (Exception ignored) {
             return null;
@@ -1543,10 +1709,8 @@ public class MainActivity extends Activity {
         npAlbum.setText("");
         npShowRow.setVisibility(View.GONE);
         npStation.setText(currentStationName());
-        npStatus.setText("");
-        stripCaption.setText("ON AIR");
-        stripTrack.setText("between tracks");
-        stripTrack.setTextColor(palette.muted);
+        npStatus.setText(statusLine(""));
+        setTunedTrackLine("between tracks");
         setCover(null);
     }
 
@@ -1562,16 +1726,37 @@ public class MainActivity extends Activity {
         npShowRow.setVisibility(View.GONE);
         npStation.setText("");
         npStatus.setText("");
-        stripCaption.setText("NOW PLAYING");
-        stripTrack.setText("nothing tuned yet");
-        stripTrack.setTextColor(palette.muted);
+        setTunedTrackLine("");
         setPlayGlyph(false);
         setOnAir(false);
         setCover(null);
     }
 
+    /**
+     * A station has just been picked and hasn't answered yet. Without this the
+     * panel went on saying "nothing tuned yet" for the second or two before
+     * the first reading — next to the right album art, once the player's own
+     * poll had fetched it.
+     */
+    private void showTuning() {
+        npTrackForUrl = null;
+        npMisses = 0;
+        npLabel.setText("TUNING IN");
+        nowPlayingText.setText(currentStationName());
+        nowPlayingText.setTextColor(palette.muted);
+        npArtist.setText("");
+        npAlbum.setText("");
+        npShowRow.setVisibility(View.GONE);
+        npStation.setText(currentStationName());
+        npStatus.setText("");
+        setTunedTrackLine("");
+        setCover(null);
+    }
+
     /** Tuned, and the station answered. */
     private void showNowPlaying(String base, NowPlaying np) {
+        lastActiveShow = np.activeShow == null ? "" : np.activeShow;
+        controls.track(np.title, np.artist, np.album.isEmpty() ? currentStationName() : np.album);
         npTrackForUrl = currentUrl;   // a gap after this keeps it on screen
         npLabel.setText("NOW PLAYING");
         nowPlayingText.setText(np.title);
@@ -1587,24 +1772,41 @@ public class MainActivity extends Activity {
 
         boolean hasShow = np.show != null && !np.show.isEmpty();
         npShowRow.setVisibility(hasShow ? View.VISIBLE : View.GONE);
-        if (hasShow) npShowName.setText(np.show.toUpperCase(Locale.US));
+        if (hasShow) {
+            npShowName.setText((np.showIsDj ? "WITH " : "") + np.show.toUpperCase(Locale.US));
+        }
 
-        String station = currentStationName();
-        npStation.setText(station);
-        // Only claims a bitrate the station actually published — and says
-        // nothing at all until the player has reported a state, rather than
-        // calling a station "paused" on the strength of not having asked yet.
-        npStatus.setText(!pageLoaded ? ""
-                : audioLive
-                        ? (np.bitrate.isEmpty() ? "playing" : "playing  ·  " + np.bitrate + " kbps")
-                        : "paused");
-
-        stripCaption.setText(station == null || station.isEmpty()
-                ? "NOW PLAYING" : "NOW PLAYING  ·  " + station.toUpperCase(Locale.US));
-        stripTrack.setText(np.artist.isEmpty() ? np.title : np.title + " — " + np.artist);
-        stripTrack.setTextColor(palette.ink);
+        npStation.setText(currentStationName());
+        npStatus.setText(statusLine(np.bitrate));
+        setTunedTrackLine(np.artist.isEmpty() ? np.title : np.title + " — " + np.artist);
 
         loadCover(base, np.coverId);
+    }
+
+    /** The bitrate the panel last showed, so a playback change can redraw the line. */
+    private String lastBitrate = "";
+
+    /**
+     * "playing · 320 kbps · sleep in 5h 12m", or "paused".
+     *
+     * Only claims a bitrate the station actually published — and says
+     * nothing at all until the player has reported a state, rather than
+     * calling a station "paused" on the strength of not having asked yet.
+     */
+    private String statusLine(String bitrate) {
+        lastBitrate = bitrate == null ? "" : bitrate;
+        if (!pageLoaded) return "";
+        if (!audioLive) return "paused";
+        StringBuilder b = new StringBuilder("playing");
+        if (!lastBitrate.isEmpty()) b.append("  ·  ").append(lastBitrate).append(" kbps");
+        if (sleepAt > 0) {
+            long left = Math.max(0, sleepAt - android.os.SystemClock.elapsedRealtime());
+            long mins = (left + 59_999) / 60_000;
+            b.append("  ·  sleep in ");
+            if (mins >= 60) b.append(mins / 60).append("h ");
+            b.append(mins % 60).append("m");
+        }
+        return b.toString();
     }
 
     /** Tuned, but the station isn't answering its API. */
@@ -1619,9 +1821,7 @@ public class MainActivity extends Activity {
         // Name, not address — same screenshot reasoning as the station rows.
         npStation.setText(currentStationName());
         npStatus.setText("");
-        stripCaption.setText("OFF AIR");
-        stripTrack.setText(currentStationName());
-        stripTrack.setTextColor(palette.muted);
+        setTunedTrackLine("");
         setOnAir(false);
         setCover(null);
     }
@@ -1644,13 +1844,12 @@ public class MainActivity extends Activity {
     }
 
     private void setCover(android.graphics.Bitmap bmp) {
+        controls.art(bmp);
         if (bmp == null) {
             shownCoverId = null;
             npArt.setImageDrawable(null);
-            if (stripArt != null) stripArt.setImageDrawable(null);
         } else {
             npArt.setImageBitmap(bmp);
-            if (stripArt != null) stripArt.setImageBitmap(bmp);
         }
     }
 
@@ -1659,9 +1858,8 @@ public class MainActivity extends Activity {
         if (subsonicId == null || subsonicId.isEmpty()) { setCover(null); return; }
         if (subsonicId.equals(shownCoverId)) return;
         shownCoverId = subsonicId;
-        // Decoded for the LARGER of the two squares that may show it — the
-        // panel's 150dp and the minimal strip's 68dp share one bitmap, and
-        // sizing for the strip would leave the panel's art soft.
+        // Decoded a little past the panel's 118dp square so it stays sharp
+        // on a 4K panel's scaling.
         final int artPx = dp(150);
         offThread(() -> {
             android.graphics.Bitmap bmp = null;
@@ -1681,8 +1879,8 @@ public class MainActivity extends Activity {
             ui.post(() -> {
                 if (!subsonicId.equals(shownCoverId)) return; // a later track won
                 npArt.setImageBitmap(out);            // null clears it
-                if (stripArt != null) stripArt.setImageBitmap(out);
-            });
+                controls.art(out);
+                    });
         });
     }
 
@@ -1723,29 +1921,6 @@ public class MainActivity extends Activity {
         if (gone()) { handler.cancel(); return; }
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackgroundColor(palette.bg);
-        box.setPadding(dp(28), dp(20), dp(28), dp(10));
-
-        TextView heading = new TextView(this);
-        heading.setText("STATION IS LOCKED");
-        heading.setTextColor(palette.ink);
-        heading.setTextSize(18);
-        heading.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
-        heading.setLetterSpacing(0.2f);
-        box.addView(heading);
-
-        TextView blurb = new TextView(this);
-        // Name the station rather than leaving "this station" to the viewer's
-        // assumption — the prompt is worth a lot to anyone who can provoke it.
-        // The name, not the address: same screenshot reasoning as the picker.
-        String who = currentStationName();
-        blurb.setText((who.isEmpty() ? "This station" : who)
-                + " asks for a username and password.");
-        blurb.setTextColor(palette.muted);
-        blurb.setTextSize(12);
-        blurb.setTypeface(Typeface.MONOSPACE);
-        blurb.setPadding(0, dp(6), 0, 0);
-        box.addView(blurb);
 
         box.addView(dlgCaption("USERNAME"));
         final EditText userIn = dlgField("username");
@@ -1760,16 +1935,39 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         final android.widget.CheckBox remember = new android.widget.CheckBox(this);
-        remember.setText("Remember on this device");
+        remember.setText("Remember on this TV");
         remember.setTextColor(palette.muted);
-        remember.setTextSize(12);
+        remember.setTextSize(13);
+        remember.setTypeface(Typeface.MONOSPACE);
         remember.setChecked(true);
-        remember.setPadding(0, dp(12), 0, 0);
-        box.addView(remember);
+        remember.setButtonTintList(android.content.res.ColorStateList.valueOf(palette.accent));
+        GradientDrawable rememberBg = new GradientDrawable();
+        rememberBg.setCornerRadius(dp(4));
+        remember.setBackground(rememberBg);
+        remember.setOnFocusChangeListener((v, has) -> {
+            rememberBg.setStroke(has ? dp(3) : 0, palette.accent);
+            remember.setTextColor(has ? palette.ink : palette.muted);
+        });
+        remember.setPadding(dp(4), dp(6), dp(12), dp(6));
+        LinearLayout.LayoutParams remLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        remLp.topMargin = dp(12);
+        box.addView(remember, remLp);
 
-        final AlertDialog auth = new AlertDialog.Builder(this)
-                .setView(box)
-                .setPositiveButton("Sign in", (d, w) -> {
+        // Name the station rather than leaving "this station" to the viewer's
+        // assumption — the prompt is worth a lot to anyone who can provoke it.
+        // The name, not the address: same screenshot reasoning as the picker.
+        String who = currentStationName();
+        // Exactly one answer reaches the handler, whichever way the sheet ends.
+        final boolean[] answered = {false};
+        final Sheet sheet = new Sheet(this, palette)
+                .kicker("STATION IS LOCKED")
+                .title(who.isEmpty() ? "Sign in" : who)
+                .text("This station asks for a username and password.")
+                .view(box);
+        sheet.button("Sign in", Sheet.PRIMARY, () -> {
+                    answered[0] = true;
+                    hideKeyboardFrom(passIn);
                     String u = userIn.getText().toString();
                     String p = passIn.getText().toString();
                     if (remember.isChecked()) {
@@ -1780,14 +1978,17 @@ public class MainActivity extends Activity {
                     }
                     handler.proceed(u, p);
                 })
-                .setNegativeButton("Cancel", (d, w) -> {
+                .button("Cancel", Sheet.PLAIN, null)
+                .focusOn(userIn)
+                .onDismiss(() -> {
+                    if (answered[0]) return;
+                    answered[0] = true;
+                    hideKeyboardFrom(userIn);
                     handler.cancel();
                     showStations();
-                })
-                .setOnCancelListener(d -> { handler.cancel(); showStations(); })
-                .create();
-        allowIme(auth);
-        auth.show();
+                });
+        allowIme(sheet.dialog());
+        sheet.show();
     }
 
     private void setPlayGlyph(boolean playing) {
@@ -1798,6 +1999,30 @@ public class MainActivity extends Activity {
             float base = b.getTag() instanceof Float ? (Float) b.getTag() : 14f;
             b.setTextSize(playing ? base * 0.75f : base);
         }
+    }
+
+    /** A discrete PLAY while playing, or PAUSE while stopped: nothing to do. */
+    private boolean keyAsksForCurrentState(int keyCode) {
+        if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY) return audioLive;
+        if (keyCode == KeyEvent.KEYCODE_MEDIA_PAUSE) return !audioLive;
+        return false;
+    }
+
+    private void recoverFromRendererLoss() {
+        if (gone() || web == null) return;
+        WebView dead = web;
+        web = null;
+        if (dead.getParent() instanceof ViewGroup) ((ViewGroup) dead.getParent()).removeView(dead);
+        dead.destroy();
+        ui.removeCallbacks(palettePoll);
+        currentUrl = null;
+        pageLoaded = false;
+        applyPlayback(false);
+        buildWebView();
+        showStations();
+        showNothingTuned();
+        Toast.makeText(this, "The player stopped unexpectedly. Pick the station to tune in again.",
+                Toast.LENGTH_LONG).show();
     }
 
     /** Play/pause from the station list — tunes the highlighted station if idle. */
@@ -1819,22 +2044,69 @@ public class MainActivity extends Activity {
      */
     private void syncPlaybackState() {
         if (!pageLoaded) return;
-        js("window.__swtvTuned ? __swtvTuned() : false", r -> {
-            boolean playing = r != null && r.contains("true");
-            setPlayGlyph(playing);
-            setOnAir(playing);
-            // Arm on the edge, not on every reading. The now-playing poll calls
-            // this every 7 seconds while the picker is on screen, and
-            // armSleepTimer() begins by cancelling the pending one — so sitting
-            // on the station list with a station playing reset the countdown
-            // before it could ever elapse, and the sleep timer never fired at
-            // all. Leaving the app on the picker is exactly what someone
-            // falling asleep to the radio does.
-            if (playing && !audioLive) armSleepTimer();
-            else if (!playing) cancelSleepTimer();
-            audioLive = playing;
-        });
+        js("window.__swtvTuned ? __swtvTuned() : false",
+                r -> applyPlayback(r != null && r.contains("true")));
     }
+
+    /**
+     * The one place audio state lands: from a poll of the page (above) and
+     * from the page's own play/pause events (Bridge.playback), which is what
+     * catches a stream that started late — after a slow LAN buffer or the
+     * viewer's own press of the page's button — when no poll was due.
+     */
+    private void applyPlayback(boolean playing) {
+        setPlayGlyph(playing);
+        setOnAir(playing);
+        if (playing) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        // Arm on the edge, not on every reading. The now-playing poll calls
+        // this every 7 seconds while the picker is on screen, and
+        // armSleepTimer() begins by cancelling the pending one — so sitting
+        // on the station list with a station playing reset the countdown
+        // before it could ever elapse, and the sleep timer never fired at
+        // all. Leaving the app on the picker is exactly what someone
+        // falling asleep to the radio does.
+        if (playing && !audioLive) {
+            armSleepTimer();
+            ui.removeCallbacks(sessionPoll);
+            ui.postDelayed(sessionPoll, 1500);
+        } else if (!playing) cancelSleepTimer();
+        boolean changed = audioLive != playing;
+        audioLive = playing;
+        if (controls != null) controls.playing(playing, currentUrl != null);
+        if (changed && currentUrl != null && npStatus != null && npStatus.length() > 0) {
+            npStatus.setText(statusLine(lastBitrate));
+        }
+        if (changed && stationsVisible()) refreshStationList(); // PLAYING / TUNED
+    }
+
+    /**
+     * Keeps the system's now-playing card current while the picker isn't
+     * doing it: in the player, and with the app in the background. Ends
+     * itself once audio stops or the picker's own poll takes over.
+     */
+    private final Runnable sessionPoll = new Runnable() {
+        @Override
+        public void run() {
+            if (!audioLive || currentUrl == null || (stationsVisible() && !inBackground)) return;
+            final String stationUrl = currentUrl;
+            final String base = currentUrl.endsWith("/") ? currentUrl : currentUrl + "/";
+            offThread(() -> {
+                NowPlaying np = readNowPlaying(base);
+                ui.post(() -> {
+                    if (np == null || !stationUrl.equals(currentUrl)) return;
+                    if (np.hasTrack) {
+                        controls.track(np.title, np.artist,
+                                np.album.isEmpty() ? currentStationName() : np.album);
+                        loadCover(base, np.coverId);
+                    } else {
+                        controls.track(currentStationName(), "", "");
+                    }
+                });
+            });
+            ui.postDelayed(this, 15_000);
+        }
+    };
 
     /* ------------------------------------------------------------------ */
     /* Station list state                                                  */
@@ -1851,9 +2123,9 @@ public class MainActivity extends Activity {
     private void showStations() {
         refreshStationList();
         stationsPanel.setVisibility(View.VISIBLE);
-        // An empty ListView takes no focus, which would leave the D-pad with
-        // nowhere to go on first run; hand it to Add station instead.
-        if (stations.isEmpty()) addChip.requestFocus();
+        // An empty ListView takes no focus; on first run the address field is
+        // where the viewer needs to be anyway.
+        if (stations.isEmpty()) firstRunField.requestFocus();
         else stationsListView.requestFocus();
         int last = indexOfUrl(lastStationUrl());
         if (last >= 0) stationsListView.setSelection(last);
@@ -1863,6 +2135,7 @@ public class MainActivity extends Activity {
         ui.post(nowPlayingPoll);
         probeStations();
         refreshPalette();
+        updates.autoCheck();
     }
 
     /**
@@ -1896,6 +2169,8 @@ public class MainActivity extends Activity {
         store.rememberLast(st.url);
         stationsPanel.setVisibility(View.GONE);
         ui.removeCallbacks(nowPlayingPoll);
+        ui.removeCallbacks(sessionPoll);
+        ui.postDelayed(sessionPoll, 1500); // the picker's poll no longer feeds the card
         boolean wasLoaded = pageLoaded; // captured before the reload clears it
         pageLoaded = false;
         if (!st.url.equals(currentUrl) || loadFailed) {
@@ -1905,6 +2180,7 @@ public class MainActivity extends Activity {
             // back was Menu > Reload, even once the server had recovered.
             currentUrl = st.url;
             loadStation(st.url);
+            showTuning();
         } else {
             // Returning to a station that is already up: keep it playing. Only
             // claim it is loaded if it genuinely finished — asserting that for
@@ -1932,6 +2208,18 @@ public class MainActivity extends Activity {
      */
     private void loadStation(String url) {
         if (web == null) return;
+        // A saved password is answered to any challenge from the station's
+        // host, and the compatibility mode lets an https page pull passive
+        // content (images, audio) over plain http. Together, anyone on the
+        // network path could answer one such http request with a 401 and be
+        // sent the password in the clear. A station with a saved password on
+        // https gets no mixed content at all; everyone else keeps the
+        // lenient mode, because a station's audio served from a separate
+        // http host is common and refusing it would silence them.
+        boolean guard = url.startsWith("https://") && store.savedAuth(url) != null;
+        web.getSettings().setMixedContentMode(guard
+                ? WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                : WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         pageLoaded = false;
         loadFailed = false;
         shownCoverId = null;
@@ -1973,7 +2261,7 @@ public class MainActivity extends Activity {
     /** Accent outline while the view holds D-pad focus. */
     private void strokeOnFocus(View v, final GradientDrawable bg) {
         v.setOnFocusChangeListener((view, has) ->
-                bg.setStroke(dp(has ? 2 : 1), has ? palette.accent : Colors.withAlpha(palette.ink, 90)));
+                bg.setStroke(dp(has ? 3 : 1), has ? palette.accent : Colors.withAlpha(palette.ink, 90)));
     }
 
     private EditText dlgField(String hintText) {
@@ -2012,7 +2300,7 @@ public class MainActivity extends Activity {
         // turned auto-show on for good, and every later pass through the field
         // on the way to the buttons threw the keyboard back up.
         e.setOnFocusChangeListener((v, has) -> {
-            bg.setStroke(dp(has ? 2 : 1), has ? palette.accent : Colors.withAlpha(palette.ink, 90));
+            bg.setStroke(dp(has ? 3 : 1), has ? palette.accent : Colors.withAlpha(palette.ink, 90));
             if (!has) e.setShowSoftInputOnFocus(false);
         });
         return e;
@@ -2039,22 +2327,6 @@ public class MainActivity extends Activity {
     private void showStationDialog(final Station editing) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackgroundColor(palette.bg);
-        box.setPadding(dp(28), dp(20), dp(28), dp(14));
-
-        TextView heading = new TextView(this);
-        heading.setText(editing == null ? "ADD STATION" : "EDIT STATION");
-        heading.setTextColor(palette.ink);
-        heading.setTextSize(19);
-        heading.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
-        heading.setLetterSpacing(0.2f);
-        box.addView(heading);
-
-        View rule = new View(this);
-        rule.setBackgroundColor(palette.accent);
-        LinearLayout.LayoutParams ruleLp = new LinearLayout.LayoutParams(dp(56), dp(2));
-        ruleLp.topMargin = dp(6);
-        box.addView(rule, ruleLp);
 
         // The form runs in the order the answers are actually decided:
         // protocol, then the address, then the name — which is optional and can
@@ -2116,14 +2388,11 @@ public class MainActivity extends Activity {
         hostIn.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_NEXT);
         nameIn.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
 
-        final AlertDialog dlg = new AlertDialog.Builder(this)
-                .setView(box)
-                // Deliberately null: the builder's own listener dismisses
-                // unconditionally, which would throw away the entry when the
-                // address is empty. The real handler is attached in onShow.
-                .setPositiveButton("Save", null)
-                .setNegativeButton("Cancel", null)
-                .create();
+        final Sheet dlg = new Sheet(this, palette)
+                .kicker(editing == null ? "ADD STATION" : "EDIT STATION")
+                .title(editing == null ? "Add a station" : editing.name)
+                .view(box)
+                .width(600);
 
         final Runnable commit = () -> {
             String host = hostIn.getText().toString().trim().replaceFirst("^https?://", "");
@@ -2158,38 +2427,43 @@ public class MainActivity extends Activity {
             return false;
         });
 
-        dlg.setOnShowListener(d ->
-                dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> commit.run()));
+        // Save stays open on a bad address, so the entry isn't thrown away.
+        dlg.stay("Save", Sheet.PRIMARY, commit)
+                .button("Cancel", Sheet.PLAIN, null)
+                .focusOn(hostIn);
 
         // However the dialog ends — saved, cancelled or Back — the picker has
         // to be left usable. The list may have only just come into existence
-        // (it replaces the empty view on the very first station), so nothing
-        // holds focus unless it is given explicitly, and the remote does
-        // nothing at all until the app is restarted.
-        dlg.setOnDismissListener(d -> stationsPanel.post(() -> {
+        // (it replaces the first-run screen on the very first station), so
+        // nothing holds focus unless it is given explicitly, and the remote
+        // does nothing at all until the app is restarted.
+        dlg.onDismiss(() -> stationsPanel.post(() -> {
             hideKeyboardFrom(stationsPanel);
-            if (!stationsVisible()) return;
-            if (stations.isEmpty()) addChip.requestFocus();
+            if (!stationsVisible() || settingsVisible()) return;
+            if (stations.isEmpty()) firstRunField.requestFocus();
             else stationsListView.requestFocus();
         }));
 
-        allowIme(dlg);
+        allowIme(dlg.dialog());
         dlg.show();
     }
 
     /**
      * Open a field for typing — the explicit OK press the keyboard gate wants.
      *
-     * SHOW_IMPLICIT is advisory, and the framework is entitled to decline it.
-     * The case where it does decline is a window that is not in touch mode,
-     * which is every television driven by a remote — so on Fire TV the request
-     * was simply dropped and OK appeared to do nothing at all. That is the bug
-     * behind "the keyboard will not surface".
+     * The request is EXPLICIT (flags 0), because it is: the viewer pressed
+     * OK on the field. An implicit request is one the keyboard itself may
+     * turn down, and Fire TV's does — InputMethodService.onShowInputRequested
+     * refuses an implicit show whenever it would run fullscreen, which the
+     * Fire keyboard does on a landscape screen. Worse, showSoftInput still
+     * returns true in that case (the system accepted the request; only the
+     * keyboard declined it), so the old SHOW_IMPLICIT call reported success,
+     * the fallback below never ran, and OK did nothing. Seen on a Fire TV
+     * Stick 4K, Fire OS 6.7: input service mInputShown=true, keyboard
+     * mShowInputRequested=false, no keyboard window at all.
      *
-     * So: ask after the focus change has actually landed, take the answer
-     * seriously, and if it is no, ask again in the form that cannot be refused.
-     * toggleSoftInput would hide an open keyboard, which is why it is only
-     * reached when showSoftInput has just told us there isn't one.
+     * toggleSoftInput stays as the last resort for a false return; it would
+     * hide an open keyboard, so it is only reached when there isn't one.
      */
     private void activateField(final EditText e) {
         // The field already holds focus: the key listener below only fires on
@@ -2211,7 +2485,7 @@ public class MainActivity extends Activity {
                     (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
             if (imm == null) return;
             imm.restartInput(e);
-            if (!imm.showSoftInput(e, InputMethodManager.SHOW_IMPLICIT)) {
+            if (!imm.showSoftInput(e, 0)) {
                 imm.toggleSoftInput(InputMethodManager.SHOW_FORCED, 0);
             }
         });
@@ -2291,42 +2565,50 @@ public class MainActivity extends Activity {
         final Station st = stations.get(index);
         // "Forget saved password" only appears for a station that has one.
         final boolean hasSaved = store.savedAuth(st.url) != null;
-        final ArrayList<String> items = new ArrayList<>();
-        items.add("Tune in");
-        items.add("Edit");
-        if (index > 0) items.add("Move up");
-        if (index < stations.size() - 1) items.add("Move down");
-        if (hasSaved) items.add("Forget saved password");
-        items.add("Remove");
-
-        new AlertDialog.Builder(this)
-                .setTitle(st.name)
-                .setItems(items.toArray(new String[0]), (d, which) -> {
-                    String choice = items.get(which);
-                    if (choice.equals("Tune in")) {
-                        openStation(stations.indexOf(st));
-                    } else if (choice.equals("Edit")) {
-                        showStationDialog(st);
-                    } else if (choice.equals("Move up")) {
-                        moveStation(st, -1);
-                    } else if (choice.equals("Move down")) {
-                        moveStation(st, 1);
-                    } else if (choice.equals("Forget saved password")) {
-                        store.forgetAuth(st.url);
-                        Toast.makeText(this, "Saved password forgotten", Toast.LENGTH_SHORT).show();
-                    } else {
-                        new AlertDialog.Builder(this)
-                                .setMessage("Remove “" + st.name + "”?")
-                                .setPositiveButton("Remove", (d2, w2) -> removeStation(st))
-                                .setNegativeButton("Cancel", null)
-                                .show();
-                    }
-                })
+        boolean tuned = st.url.equals(currentUrl);
+        String state = unreachable.contains(st.url) ? "can't reach it right now"
+                : tuned && audioLive ? "playing now"
+                : tuned ? "tuned in" : "ready to tune in";
+        // Name and state, never the address: same screenshot reasoning as the rows.
+        Sheet sh = new Sheet(this, palette).kicker("STATION").title(st.name).text(state)
+                .item("Tune in", Sheet.PLAIN, () -> openStation(stations.indexOf(st)))
+                .item("Edit name or address", Sheet.PLAIN, () -> showStationDialog(st));
+        if (index > 0) sh.item("Move up", Sheet.PLAIN, () -> moveStation(st, -1));
+        if (index < stations.size() - 1) sh.item("Move down", Sheet.PLAIN, () -> moveStation(st, 1));
+        if (hasSaved) {
+            sh.item("Forget saved password", Sheet.PLAIN, () -> {
+                store.forgetAuth(st.url);
+                Toast.makeText(this, "Saved password forgotten", Toast.LENGTH_SHORT).show();
+            });
+        }
+        sh.item("Remove station", Sheet.DANGER, () -> new Sheet(this, palette)
+                        .kicker("REMOVE STATION")
+                        .title("Remove " + st.name + "?")
+                        .text(hasSaved ? "Its saved password goes with it. You can add it again any time."
+                                : "You can add it again any time.")
+                        .button("Remove", Sheet.DANGER, () -> removeStation(st))
+                        .button("Keep it", Sheet.PLAIN, null).focus()
+                        .show())
+                .hint("▲ ▼ CHOOSE  ·  OK SELECT  ·  BACK CLOSE")
+                .width(520)
                 .show();
     }
 
     private void removeStation(Station st) {
         if (!stations.remove(st)) return; // already gone
+        if (st.url.equals(currentUrl)) {
+            // It was playing: with its row gone there'd be no way to stop it,
+            // and BACK would try to return to a station that no longer exists.
+            currentUrl = null;
+            pageLoaded = false;
+            ui.removeCallbacks(palettePoll);
+            if (web != null) {
+                web.stopLoading();
+                web.loadUrl("about:blank");
+            }
+            applyPlayback(false);
+            showNothingTuned();
+        }
         store.forgetAuth(st.url);
         unreachable.remove(st.url);
         store.save(stations);
@@ -2452,17 +2734,75 @@ public class MainActivity extends Activity {
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (showReaderVisible()) {
+            switch (keyCode) {
+                case KeyEvent.KEYCODE_BACK:
+                case KeyEvent.KEYCODE_MENU:
+                case KeyEvent.KEYCODE_DPAD_LEFT:
+                    closeShowReader(true);
+                    return true;
+                case KeyEvent.KEYCODE_DPAD_DOWN:
+                case KeyEvent.KEYCODE_PAGE_DOWN:
+                    if (showsReaderScroll != null) showsReaderScroll.smoothScrollBy(0, dp(140));
+                    return true;
+                case KeyEvent.KEYCODE_DPAD_UP:
+                case KeyEvent.KEYCODE_PAGE_UP:
+                    if (showsReaderScroll != null) showsReaderScroll.smoothScrollBy(0, -dp(140));
+                    return true;
+                case KeyEvent.KEYCODE_DPAD_RIGHT:
+                case KeyEvent.KEYCODE_DPAD_CENTER:
+                case KeyEvent.KEYCODE_ENTER:
+                    return true;
+                default:
+                    break;
+            }
+        }
+        if (showsVisible()) {
+            switch (keyCode) {
+                case KeyEvent.KEYCODE_BACK:
+                case KeyEvent.KEYCODE_MENU:
+                    hideShows();
+                    return true;
+                case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+                case KeyEvent.KEYCODE_MEDIA_PLAY:
+                case KeyEvent.KEYCODE_MEDIA_PAUSE:
+                    if (keyAsksForCurrentState(keyCode) || currentUrl == null) return true;
+                    togglePlayFromList();
+                    return true;
+                default:
+                    return super.onKeyDown(keyCode, event);
+            }
+        }
+        if (settingsVisible()) {
+            switch (keyCode) {
+                case KeyEvent.KEYCODE_BACK:
+                case KeyEvent.KEYCODE_MENU:
+                    hideSettings();
+                    return true;
+                case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+                case KeyEvent.KEYCODE_MEDIA_PLAY:
+                case KeyEvent.KEYCODE_MEDIA_PAUSE:
+                    if (keyAsksForCurrentState(keyCode) || currentUrl == null) return true;
+                    togglePlayFromList();
+                    return true;
+                default:
+                    return super.onKeyDown(keyCode, event);
+            }
+        }
         if (stationsVisible()) {
             switch (keyCode) {
                 case KeyEvent.KEYCODE_BACK:
                     handleBackFromStations();
                     return true;
                 case KeyEvent.KEYCODE_MENU:
-                    showListMenu();
+                    showSettings(null);
                     return true;
                 case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
                 case KeyEvent.KEYCODE_MEDIA_PLAY:
                 case KeyEvent.KEYCODE_MEDIA_PAUSE:
+                    // PLAY and PAUSE (CEC remotes, voice assistants) say which
+                    // state they want; only PLAY_PAUSE is a toggle.
+                    if (keyAsksForCurrentState(keyCode)) return true;
                     togglePlayFromList(); // the tuned station keeps playing behind the list
                     return true;
                 default:
@@ -2484,6 +2824,8 @@ public class MainActivity extends Activity {
             case KeyEvent.KEYCODE_MEDIA_PAUSE:
                 if (editableFocused) {
                     startVoice();
+                } else if (keyAsksForCurrentState(keyCode)) {
+                    return true;
                 } else {
                     js("window.__swtvKey && __swtvKey('k')"); // page shortcut: toggle tune-in
                     ui.postDelayed(this::syncPlaybackState, 400);
@@ -2517,7 +2859,11 @@ public class MainActivity extends Activity {
             if (imm == null || web == null) return;
             web.requestFocus();
             imm.restartInput(web); // re-read the field now that it accepts input
-            imm.showSoftInput(web, InputMethodManager.SHOW_IMPLICIT);
+            // Explicit, for the reason given on activateField: Fire TV's
+            // keyboard declines an implicit request while reporting success.
+            if (!imm.showSoftInput(web, 0)) {
+                imm.toggleSoftInput(InputMethodManager.SHOW_FORCED, 0);
+            }
         });
     }
 
@@ -2534,10 +2880,15 @@ public class MainActivity extends Activity {
                 return;
             }
             long now = System.currentTimeMillis();
-            if (now - lastBackPress < BACK_WINDOW_MS) {
+            if (now - lastBackInPicker < BACK_WINDOW_MS) {
+                // The second of a double BACK that began on the picker, whose
+                // first press brought the playing station forward: the viewer
+                // asked to exit, as the picker's legend promises.
+                finish();
+            } else if (now - lastBackInPlayer < BACK_WINDOW_MS) {
                 showStations(); // audio keeps playing while browsing the list
             } else {
-                lastBackPress = now;
+                lastBackInPlayer = now;
                 Toast.makeText(this, "Press BACK again for the station list", Toast.LENGTH_SHORT).show();
             }
         });
@@ -2546,20 +2897,22 @@ public class MainActivity extends Activity {
     private void handleBackFromStations() {
         long now = System.currentTimeMillis();
         if (currentUrl != null && pageLoaded) {
-            // A station is playing — BACK returns to it, double-BACK exits.
-            if (now - lastBackPress < BACK_WINDOW_MS) {
+            // A station is playing — BACK returns to it, double-BACK exits
+            // (the second press lands in the player; see handleBackFromPlayer).
+            if (now - lastBackInPicker < BACK_WINDOW_MS) {
                 finish();
             } else {
-                lastBackPress = now;
+                lastBackInPicker = now;
+                lastBackInPlayer = 0;
                 // Back to what is actually playing, which is what this branch
                 // is guarded on — no need to consult the remembered pointer.
                 openStation(indexOfUrl(currentUrl));
             }
         } else {
-            if (now - lastBackPress < BACK_WINDOW_MS) {
+            if (now - lastBackInPicker < BACK_WINDOW_MS) {
                 finish();
             } else {
-                lastBackPress = now;
+                lastBackInPicker = now;
                 Toast.makeText(this, "Press BACK again to exit", Toast.LENGTH_SHORT).show();
             }
         }
@@ -2570,45 +2923,19 @@ public class MainActivity extends Activity {
     /* ------------------------------------------------------------------ */
 
     private void showMenu() {
-        String[] items = {
-                "🎙 Voice request",
-                "Sleep timer · " + sleepHours() + "h",
-                "Switch station",
-                "Reload player",
-                "Exit",
-        };
-        new AlertDialog.Builder(this)
-                .setTitle("Wave TV")
-                .setItems(items, (d, which) -> {
-                    switch (which) {
-                        case 0: startVoiceRequest(); break;
-                        case 1: showSleepDialog(); break;
-                        case 2: showStations(); break;
-                        case 3:
-                            if (currentUrl != null) loadStation(currentUrl);
-                            break;
-                        case 4: finish(); break;
-                    }
+        String name = currentStationName();
+        new Sheet(this, palette)
+                .kicker("PLAYER")
+                .title(name.isEmpty() ? "Wave TV" : name)
+                .item("Voice request", Sheet.PLAIN, this::startVoiceRequest)
+                .item("Sleep timer  ·  " + sleepHours() + "h", Sheet.PLAIN, this::showSleepDialog)
+                .item("Station list", Sheet.PLAIN, this::showStations)
+                .item("Reload player", Sheet.PLAIN, () -> {
+                    if (currentUrl != null) loadStation(currentUrl);
                 })
-                .show();
-    }
-
-    /** MENU on the station list — the settings that aren't tied to a playing station. */
-    private void showListMenu() {
-        String[] items = {
-                "Add a station",
-                "Sleep timer · " + sleepHours() + "h",
-                "Exit",
-        };
-        new AlertDialog.Builder(this)
-                .setTitle("Wave TV  ·  " + appVersion())
-                .setItems(items, (d, which) -> {
-                    switch (which) {
-                        case 0: showStationDialog(null); break;
-                        case 1: showSleepDialog(); break;
-                        case 2: finish(); break;
-                    }
-                })
+                .item("Exit Wave TV", Sheet.PLAIN, this::finish)
+                .hint("▲ ▼ CHOOSE  ·  OK SELECT  ·  BACK CLOSE")
+                .width(480)
                 .show();
     }
 
@@ -2625,17 +2952,18 @@ public class MainActivity extends Activity {
         final android.widget.Button b = new android.widget.Button(this);
         b.setText(label);
         b.setAllCaps(true);
-        b.setTextSize(10);
+        b.setTextSize(11);
         b.setTypeface(Typeface.MONOSPACE);
         b.setLetterSpacing(0.1f);
-        b.setTextColor(Colors.MUTED);
+        b.setTextColor(Colors.INK);
         b.setMinWidth(0);
         b.setMinimumWidth(0);
         b.setMinHeight(0);
         b.setMinimumHeight(0);
-        b.setPadding(dp(13), dp(7), dp(13), dp(7));
+        b.setPadding(dp(14), dp(8), dp(14), dp(8));
+        b.setStateListAnimator(null);
         final GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(0);
+        bg.setCornerRadius(dp(4));
         b.setBackground(bg);
         b.setOnFocusChangeListener((v, has) -> styleChip(b, has));
         b.setOnClickListener(onClick);
@@ -2645,22 +2973,43 @@ public class MainActivity extends Activity {
         return b;
     }
 
+    /**
+     * The app's one focus treatment, the same as in every pop-up and on the
+     * settings page: the thing under the remote is tinted and ringed in the
+     * accent, like a focused station row, and nothing else on screen is. At rest a chip is
+     * a quiet outline; the update chip is news rather than furniture, so it
+     * rests on an accent-tinted fill with its lamp instead.
+     */
     private void styleChip(android.widget.Button b, boolean focused) {
         GradientDrawable bg = chipBgs.get(b);
         if (bg == null) return;
-        bg.setColor(focused ? Colors.withAlpha(palette.accent, 46) : Color.TRANSPARENT);
-        bg.setStroke(dp(focused ? 2 : 1),
-                focused ? palette.accent : Colors.withAlpha(palette.ink, 75));
-        b.setTextColor(focused ? palette.ink : palette.muted);
-        // The drawn glyph has no text colour to inherit.
-        if (b == themeChip && themeGlyph != null) {
-            themeGlyph.tint(focused ? palette.ink : palette.muted);
+        if (focused) {
+            Sheet.focusLook(this, b, bg, palette.bg, palette);
+        } else if (b == updateChip) {
+            bg.setColor(Colors.blend(palette.bg, palette.accent, 0.16f));
+            bg.setStroke(0, Color.TRANSPARENT);
+            b.setTextColor(palette.ink);
+        } else {
+            bg.setColor(Color.TRANSPARENT);
+            bg.setStroke(dp(2), Colors.withAlpha(palette.ink, 60));
+            b.setTextColor(palette.ink);
         }
+        // Each mark is drawn in its button's text colour, so it follows focus
+        // and the theme without any bookkeeping of its own.
+        android.graphics.drawable.Drawable mark = b.getCompoundDrawables()[0];
+        if (mark instanceof ThemeGlyph) ((ThemeGlyph) mark).tint(b.getCurrentTextColor());
     }
 
-    /** Keep the masthead chip in step with the stored setting. */
-    private void updateSleepChip() {
-        if (sleepChip != null) sleepChip.setText("SLEEP " + sleepHours() + "H");
+    /** Show the UPDATE READY chip exactly while a newer version is known. */
+    private void refreshUpdateChip() {
+        if (updateChip == null || updates == null) return;
+        String v = updates.pendingVersion();
+        boolean show = v != null;
+        if (!show && updateChip.hasFocus()) addChip.requestFocus();
+        updateChip.setContentDescription(show ? "Wave TV " + v + " is ready to install" : null);
+        updateChip.setVisibility(show ? View.VISIBLE : View.GONE);
+        styleChip(updateChip, updateChip.hasFocus());
+        if (settingsVisible()) restyleSettingButtons();
     }
 
     private int sleepHours() {
@@ -2672,9 +3021,10 @@ public class MainActivity extends Activity {
     private final Runnable sleepTimer = new Runnable() {
         @Override
         public void run() {
+            sleepAt = 0;
             js("window.__swtvStop ? __swtvStop() : false", r -> {
-                setPlayGlyph(false);
-                setOnAir(false);
+                // also lets the screen sleep, which is the point of the timer
+                applyPlayback(false);
                 Toast.makeText(MainActivity.this,
                         "Sleep timer — stream stopped after " + sleepHours() + "h. Press play to resume.",
                         Toast.LENGTH_LONG).show();
@@ -2682,49 +3032,1162 @@ public class MainActivity extends Activity {
         }
     };
 
+    /** When the sleep timer will stop the stream (elapsedRealtime), or 0 if it isn't running. */
+    private long sleepAt = 0;
+
     /** (Re)start the countdown — called whenever playback begins. */
     private void armSleepTimer() {
         ui.removeCallbacks(sleepTimer);
-        ui.postDelayed(sleepTimer, sleepHours() * 60L * 60L * 1000L);
+        long ms = sleepHours() * 60L * 60L * 1000L;
+        sleepAt = android.os.SystemClock.elapsedRealtime() + ms;
+        ui.postDelayed(sleepTimer, ms);
     }
 
     private void cancelSleepTimer() {
         ui.removeCallbacks(sleepTimer);
+        sleepAt = 0;
     }
 
+    /** The hours as a row of buttons, the current length marked, the end time spelled out. */
     private void showSleepDialog() {
-        final String[] labels = new String[SLEEP_HOURS_MAX];
-        for (int i = 0; i < SLEEP_HOURS_MAX; i++) {
-            labels[i] = (i + 1) + (i == 0 ? " hour" : " hours")
-                    + (i + 1 == SLEEP_HOURS_DEFAULT ? "  (default)" : "");
+        final Sheet sh = new Sheet(this, palette).kicker("SLEEP TIMER").title("Stop the stream after")
+                .width(620);
+        final java.text.DateFormat clock = android.text.format.DateFormat.getTimeFormat(this);
+        final int current = sleepHours();
+        for (int h = 1; h <= SLEEP_HOURS_MAX; h++) {
+            final int hours = h;
+            sh.button(h + "H", h == current ? Sheet.CURRENT : Sheet.PLAIN, () -> {
+                prefs().edit().putInt(KEY_SLEEP_HOURS, hours).apply();
+                // The new length starts counting now, if anything is playing;
+                // otherwise it starts when playback does.
+                if (audioLive) armSleepTimer();
+                if (npStatus != null && npStatus.length() > 0) npStatus.setText(statusLine(lastBitrate));
+                if (settingsVisible()) restyleSettingButtons();
+                if (sleepChip != null) labelChip(sleepChip);
+                Toast.makeText(this, "Sleep timer set to " + hours + "h", Toast.LENGTH_SHORT).show();
+            });
+            // What this choice would mean, spelled out as the remote passes over it.
+            sh.onFocus(() -> {
+                TextView t = sh.lastText();
+                if (t == null) return;
+                t.setText(audioLive
+                        ? "Ends at " + clock.format(new java.util.Date(
+                                System.currentTimeMillis() + hours * 3_600_000L))
+                                + ", then the TV can sleep."
+                        : "Counts from when the stream starts.");
+            });
+            if (h == current) sh.focus();
         }
-        new AlertDialog.Builder(this)
-                .setTitle("Stop the stream after…")
-                .setSingleChoiceItems(labels, sleepHours() - 1, (d, which) -> {
-                    prefs().edit().putInt(KEY_SLEEP_HOURS, which + 1).apply();
-                    armSleepTimer(); // the new length starts counting now
-                    updateSleepChip();
-                    d.dismiss();
-                    Toast.makeText(this, "Sleep timer set to " + (which + 1) + "h",
-                            Toast.LENGTH_SHORT).show();
-                })
-                .setNegativeButton("Cancel", null)
+        sh.text(" ").hint("◀ ▶ CHOOSE  ·  OK SET  ·  " + SLEEP_HOURS_DEFAULT + "H IS THE DEFAULT")
                 .show();
     }
 
-    private AlertDialog errorDialog;
+    private Sheet errorDialog;
 
     private void showLoadError(String description) {
         // A failed page can report several errors in a row; one dialog is enough.
         if (gone() || (errorDialog != null && errorDialog.isShowing())) return;
-        errorDialog = new AlertDialog.Builder(this)
-                .setTitle("Can't reach the station")
-                .setMessage("Couldn't load " + currentStationName() + "\n\n" + description
+        String name = currentStationName();
+        errorDialog = new Sheet(this, palette)
+                .kicker("CAN'T REACH THE STATION")
+                .title(name.isEmpty() ? "The station didn't load" : name + " didn't load")
+                .text(description
                         + "\n\nIf the station was just switched on, give it a moment and retry.")
-                .setPositiveButton("Retry", (d, w) -> {
+                .button("Retry", Sheet.PRIMARY, () -> {
                     if (currentUrl != null) loadStation(currentUrl);
                 })
-                .setNegativeButton("Station list", (d, w) -> showStations())
+                .button("Station list", Sheet.PLAIN, this::showStations)
+                .show();
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Shows & schedule                                                    */
+    /* ------------------------------------------------------------------ */
+
+    private String lastActiveShow = "";
+    private FrameLayout showsPanel;
+    private String showsBase;
+    private Schedule showsData;
+    private long showsFetchedAt;
+    private int showsPicked;
+    private TextView showsKicker, showsTitle, showsSubtitle, showsTopic,
+            showsHostLabel, showsHostName, showsHostTagline, showsHostBio, showsHostInitial, showsNote;
+    private android.widget.ImageView showsHostAvatar;
+    private LinearLayout showsHostRow, showsList, showsDetail, showsHostBox;
+    private FrameLayout showsReader;
+    private android.widget.ScrollView showsReaderScroll;
+    private final java.util.Map<String, android.graphics.Bitmap> avatarCache = new java.util.HashMap<>();
+    private static final long SHOWS_FRESH_MS = 5 * 60 * 1000;
+
+    private boolean showsVisible() {
+        return showsPanel != null && showsPanel.getVisibility() == View.VISIBLE;
+    }
+
+    /** The station the show page is about: the one tuned, else the last one played. */
+    private String showsStationUrl() {
+        if (currentUrl != null) return currentUrl;
+        String last = lastStationUrl();
+        if (last != null && indexOfUrl(last) >= 0) return last;
+        return stations.isEmpty() ? null : stations.get(0).url;
+    }
+
+    private String stationNameFor(String url) {
+        for (Station st : stations) if (st.url.equals(url)) return st.name;
+        return "";
+    }
+
+    /**
+     * The show page: what is on, who is hosting, and what follows today and
+     * tomorrow, from the station's published schedule. Wave TV's own screen,
+     * like Settings — the station's player page is not touched.
+     */
+    private void showShows() {
+        String url = showsStationUrl();
+        String base = url == null ? null : (url.endsWith("/") ? url : url + "/");
+        boolean fresh = base != null && base.equals(showsBase) && showsData != null
+                && android.os.SystemClock.elapsedRealtime() - showsFetchedAt < SHOWS_FRESH_MS;
+        if (!fresh) showsData = null;
+        showsPicked = 0; // always open on what is on air
+        showsBase = base;
+        buildShowsPage(url);
+        if (base == null) {
+            showsNote("Add a station first, and its shows will be listed here.");
+        } else if (fresh) {
+            fillShows();
+        } else {
+            showsNote("Reading the schedule…");
+            final String b = base;
+            final String active = url.equals(currentUrl) ? lastActiveShow : null;
+            offThread(() -> {
+                Schedule sch = null;
+                HttpURLConnection c = null;
+                try {
+                    c = Http.open(b, "api/schedule", 6000, store.savedAuth(b));
+                    String body;
+                    try (InputStream in = c.getInputStream()) {
+                        body = Http.readTextCapped(in, Http.MAX_JSON_CHARS);
+                    }
+                    sch = Schedule.parse(body, active, System.currentTimeMillis());
+                } catch (Exception ignored) {
+                } finally { Http.close(c); }
+                final Schedule got = sch;
+                ui.post(() -> {
+                    if (!showsVisible() || !b.equals(showsBase)) return;
+                    if (got == null || got.blocks.isEmpty()) {
+                        showsNote("This station doesn't publish a schedule.");
+                        return;
+                    }
+                    showsData = got;
+                    showsFetchedAt = android.os.SystemClock.elapsedRealtime();
+                    fillShows();
+                });
+            });
+        }
+    }
+
+    /** Redraw in new colours (a theme change), keeping the show the remote is on. */
+    private void repaintShows() {
+        if (!showsVisible()) return;
+        boolean reading = showReaderVisible();
+        closeShowReader(false);
+        buildShowsPage(showsStationUrl());
+        if (showsData != null) fillShows();
+        else showsNote(showsNote != null ? showsNote.getText().toString() : "");
+        if (reading) openShowReader(showsPicked);
+    }
+
+    private void hideShows() {
+        closeShowReader(false);
+        if (showsPanel == null) return;
+        root.removeView(showsPanel);
+        showsPanel = null;
+        showsList = null;
+        stationsPanel.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+        showsChip.requestFocus();
+    }
+
+    private TextView showsText(float sp, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setTextSize(sp);
+        t.setTextColor(color);
+        t.setTypeface(Typeface.create(Typeface.MONOSPACE, bold ? Typeface.BOLD : Typeface.NORMAL));
+        return t;
+    }
+
+    private void buildShowsPage(String url) {
+        if (showsPanel != null) root.removeView(showsPanel);
+        showsPanel = new FrameLayout(this);
+        showsPanel.setBackgroundColor(palette.bg);
+        showsPanel.setClickable(true);
+
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setPadding(dp(60), dp(30), dp(60), dp(20));
+        showsPanel.addView(page, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.BOTTOM);
+        TextView word = showsText(29, palette.ink, true);
+        word.setText("WAVE TV");
+        word.setLetterSpacing(0.06f);
+        header.addView(word);
+        String name = url == null ? "" : stationNameFor(url);
+        TextView slash = showsText(15, palette.muted, false);
+        slash.setText("  /  " + (name.isEmpty() ? "SHOWS" : name.toUpperCase(Locale.US)));
+        slash.setLetterSpacing(0.16f);
+        slash.setSingleLine(true);
+        slash.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        slash.setPadding(0, 0, 0, dp(5));
+        header.addView(slash);
+        LinearLayout.LayoutParams headerLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        headerLp.bottomMargin = dp(14);
+        page.addView(header, headerLp);
+
+        View rule = new View(this);
+        rule.setBackgroundColor(palette.accent);
+        page.addView(rule, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(2)));
+        View hair = new View(this);
+        hair.setBackgroundColor(Colors.withAlpha(palette.ink, 45));
+        LinearLayout.LayoutParams hairLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        hairLp.topMargin = dp(3);
+        page.addView(hair, hairLp);
+
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.HORIZONTAL);
+        body.setPadding(0, dp(18), 0, dp(10));
+        page.addView(body, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // Left: the show the remote is on, and its host.
+        LinearLayout detail = new LinearLayout(this);
+        detail.setOrientation(LinearLayout.VERTICAL);
+        showsDetail = detail;
+        LinearLayout.LayoutParams detailLp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+        detailLp.rightMargin = dp(26);
+        body.addView(detail, detailLp);
+
+        // A hairline down the page between the show and the schedule.
+        View divider = new View(this);
+        divider.setBackgroundColor(Colors.withAlpha(palette.ink, 35));
+        LinearLayout.LayoutParams dividerLp = new LinearLayout.LayoutParams(dp(1),
+                ViewGroup.LayoutParams.MATCH_PARENT);
+        dividerLp.rightMargin = dp(26);
+        body.addView(divider, dividerLp);
+
+        showsKicker = showsText(11, palette.accentText, false);
+        showsKicker.setLetterSpacing(0.18f);
+        detail.addView(showsKicker);
+        showsTitle = showsText(24, palette.ink, true);
+        showsTitle.setPadding(0, dp(6), 0, 0);
+        showsTitle.setMaxLines(2);
+        showsTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        detail.addView(showsTitle);
+        showsSubtitle = showsText(14, palette.muted, false);
+        showsSubtitle.setPadding(0, dp(3), 0, 0);
+        showsSubtitle.setSingleLine(true);
+        showsSubtitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        detail.addView(showsSubtitle);
+        showsTopic = showsText(13, palette.ink, false);
+        showsTopic.setPadding(0, dp(10), 0, 0);
+        showsTopic.setLineSpacing(0, 1.3f);
+        showsTopic.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        detail.addView(showsTopic);
+        showsNote = showsText(14, palette.muted, false);
+        showsNote.setPadding(0, dp(10), 0, 0);
+        showsNote.setVisibility(View.GONE);
+        detail.addView(showsNote);
+
+        showsHostRow = new LinearLayout(this);
+        showsHostRow.setOrientation(LinearLayout.HORIZONTAL);
+        showsHostRow.setGravity(Gravity.CENTER_VERTICAL);
+        showsHostRow.setPadding(0, dp(12), 0, 0);
+        LinearLayout.LayoutParams hostLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hostLp.topMargin = dp(14);
+        View hostRule = new View(this);
+        hostRule.setBackgroundColor(Colors.withAlpha(palette.ink, 35));
+        LinearLayout hostBox = new LinearLayout(this);
+        hostBox.setOrientation(LinearLayout.VERTICAL);
+        showsHostBox = hostBox;
+        hostBox.addView(hostRule, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+        hostBox.addView(showsHostRow);
+        detail.addView(hostBox, hostLp);
+
+        // A round portrait, or the host's initial while it loads or if there is none.
+        FrameLayout portrait = new FrameLayout(this);
+        GradientDrawable disc = new GradientDrawable();
+        disc.setShape(GradientDrawable.OVAL);
+        disc.setColor(Colors.blend(palette.bg, palette.accent, 0.28f));
+        portrait.setBackground(disc);
+        portrait.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override
+            public void getOutline(View v, android.graphics.Outline o) {
+                o.setOval(0, 0, v.getWidth(), v.getHeight());
+            }
+        });
+        portrait.setClipToOutline(true);
+        showsHostInitial = showsText(26, palette.ink, true);
+        showsHostInitial.setGravity(Gravity.CENTER);
+        portrait.addView(showsHostInitial, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        showsHostAvatar = new android.widget.ImageView(this);
+        showsHostAvatar.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+        portrait.addView(showsHostAvatar, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        LinearLayout.LayoutParams portraitLp = new LinearLayout.LayoutParams(dp(60), dp(60));
+        portraitLp.rightMargin = dp(16);
+        showsHostRow.addView(portrait, portraitLp);
+
+        LinearLayout hostWords = new LinearLayout(this);
+        hostWords.setOrientation(LinearLayout.VERTICAL);
+        showsHostRow.addView(hostWords, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        showsHostLabel = showsText(10, palette.muted, false);
+        showsHostLabel.setLetterSpacing(0.18f);
+        showsHostLabel.setText("YOUR HOST");
+        hostWords.addView(showsHostLabel);
+        showsHostName = showsText(18, palette.ink, true);
+        showsHostName.setPadding(0, dp(3), 0, 0);
+        hostWords.addView(showsHostName);
+        showsHostTagline = showsText(12, palette.muted, false);
+        showsHostTagline.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.ITALIC));
+        showsHostTagline.setPadding(0, dp(3), 0, 0);
+        hostWords.addView(showsHostTagline);
+        // The bio runs the full width under the portrait, not beside it.
+        showsHostBio = showsText(12, Colors.blend(palette.ink, palette.muted, 0.35f), false);
+        showsHostBio.setPadding(0, dp(9), 0, 0);
+        showsHostBio.setLineSpacing(0, 1.3f);
+        showsHostBio.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        hostBox.addView(showsHostBio);
+        hostBox.setVisibility(View.GONE);
+
+        // Right: what is on and what follows. The remote moves down it; the
+        // left side follows the show it is on.
+        LinearLayout side = new LinearLayout(this);
+        side.setOrientation(LinearLayout.VERTICAL);
+        body.addView(side, new LinearLayout.LayoutParams(dp(268),
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        TextView sideLabel = showsText(11, palette.muted, false);
+        sideLabel.setLetterSpacing(0.18f);
+        sideLabel.setText("TODAY AND TOMORROW");
+        side.addView(sideLabel);
+        View sideRule = new View(this);
+        sideRule.setBackgroundColor(Colors.withAlpha(palette.ink, 35));
+        LinearLayout.LayoutParams sideRuleLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        sideRuleLp.topMargin = dp(7);
+        sideRuleLp.bottomMargin = dp(6);
+        side.addView(sideRule, sideRuleLp);
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        showsList = new LinearLayout(this);
+        showsList.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(showsList);
+        side.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        LinearLayout foot = new LinearLayout(this);
+        foot.setOrientation(LinearLayout.HORIZONTAL);
+        View footRule = new View(this);
+        footRule.setBackgroundColor(Colors.withAlpha(palette.ink, 35));
+        page.addView(footRule, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+        TextView keys = showsText(10, palette.muted, false);
+        keys.setLetterSpacing(0.12f);
+        keys.setText("▲ ▼  SCHEDULE  ·  OK  READ IN FULL");
+        foot.addView(keys, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView back = showsText(10, palette.muted, false);
+        back.setLetterSpacing(0.12f);
+        back.setText("BACK HOME");
+        foot.addView(back);
+        LinearLayout.LayoutParams footLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        footLp.topMargin = dp(10);
+        page.addView(foot, footLp);
+
+        root.addView(showsPanel, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        stationsPanel.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        // Something must hold focus while the schedule loads, or the remote's
+        // keys would go nowhere; the panel itself takes it until rows arrive.
+        showsPanel.setFocusable(true);
+        showsPanel.requestFocus();
+    }
+
+    /** A message in place of the schedule: loading, none published, no station. */
+    private void showsNote(String text) {
+        if (showsNote == null) return;
+        showsKicker.setText("");
+        showsTitle.setText("");
+        showsSubtitle.setText("");
+        showsTopic.setText("");
+        showsHostBox.setVisibility(View.GONE);
+        showsNote.setText(text);
+        showsNote.setVisibility(View.VISIBLE);
+    }
+
+    private void fillShows() {
+        if (showsList == null || showsData == null) return;
+        showsNote.setVisibility(View.GONE);
+        showsList.removeAllViews();
+        View pick = null;
+        for (int i = 0; i < showsData.blocks.size(); i++) {
+            View row = scheduleRow(showsData.blocks.get(i), i);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.bottomMargin = dp(4);
+            showsList.addView(row, lp);
+            if (i == showsPicked) pick = row;
+        }
+        if (pick == null && showsList.getChildCount() > 0) pick = showsList.getChildAt(0);
+        showsPanel.setFocusable(false);
+        if (pick != null) pick.requestFocus();
+        showBlockDetail(Math.min(showsPicked, showsData.blocks.size() - 1));
+    }
+
+    private View scheduleRow(final Schedule.Block b, final int index) {
+        final LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setFocusable(true);
+        row.setClickable(true);
+        row.setPadding(dp(10), dp(7), dp(10), dp(7));
+        final GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(4));
+        row.setBackground(bg);
+
+        TextView when = showsText(11, b.onAir ? palette.accentText : palette.muted, false);
+        when.setLetterSpacing(0.06f);
+        when.setText(b.onAir ? "ON AIR" : blockTime(b.startMs, true));
+        when.setPadding(0, dp(2), 0, 0);
+        row.addView(when, new LinearLayout.LayoutParams(dp(74),
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout words = new LinearLayout(this);
+        words.setOrientation(LinearLayout.VERTICAL);
+        final TextView name = showsText(13, palette.ink, true);
+        name.setText(b.show.title());
+        name.setSingleLine(true);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        words.addView(name);
+        if (b.show.host != null && !b.show.host.name.isEmpty()) {
+            TextView with = showsText(11, palette.muted, false);
+            with.setText("with " + b.show.host.name);
+            with.setSingleLine(true);
+            with.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            words.addView(with);
+        }
+        row.addView(words, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final int rest = b.onAir ? Colors.blend(palette.bg, palette.ink, 0.07f) : Color.TRANSPARENT;
+        bg.setColor(rest);
+        row.setOnFocusChangeListener((v, has) -> {
+            if (has) {
+                bg.setColor(Colors.blend(palette.bg, palette.accent, 0.22f));
+                bg.setStroke(dp(3), palette.accent);
+                showsPicked = index;
+                showBlockDetail(index);
+            } else {
+                bg.setColor(rest);
+                bg.setStroke(0, Color.TRANSPARENT);
+            }
+        });
+        row.setOnClickListener(v -> openShowReader(index));
+        return row;
+    }
+
+    /**
+     * Let the write-up and the bio take whatever height the page has, rather
+     * than fixed line counts that cut them short with room to spare. Both are
+     * first laid out whole; if together they overflow, the write-up gives up
+     * lines first (down to four), then the bio (down to two). OK opens the
+     * whole of both.
+     */
+    private void fitShowText() {
+        if (showsDetail == null) return;
+        showsTopic.setMaxLines(Integer.MAX_VALUE);
+        showsHostBio.setMaxLines(Integer.MAX_VALUE);
+        final LinearLayout detail = showsDetail;
+        detail.requestLayout();
+        if (fitPending) return;
+        fitPending = true;
+        // Measured once the whole-text layout has happened, not before it.
+        detail.getViewTreeObserver().addOnGlobalLayoutListener(
+                new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
+            @Override
+            public void onGlobalLayout() {
+                detail.getViewTreeObserver().removeOnGlobalLayoutListener(this);
+                fitPending = false;
+                if (detail == showsDetail && detail.getHeight() > 0) fitShowTextNow(detail);
+            }
+        });
+    }
+
+    private boolean fitPending;
+
+    private void fitShowTextNow(LinearLayout detail) {
+        // Each part's natural height, measured on its own: the column itself
+        // squeezes whatever comes last into the room left, so its laid-out
+        // heights never show an overflow.
+        int width = detail.getWidth() - detail.getPaddingLeft() - detail.getPaddingRight();
+        int wSpec = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY);
+        int hSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
+        int used = detail.getPaddingTop() + detail.getPaddingBottom();
+        for (int i = 0; i < detail.getChildCount(); i++) {
+            View c = detail.getChildAt(i);
+            if (c.getVisibility() == View.GONE) continue;
+            ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) c.getLayoutParams();
+            c.measure(wSpec, hSpec);
+            used += c.getMeasuredHeight() + lp.topMargin + lp.bottomMargin;
+        }
+        // Those measurements replaced the laid-out ones; lay out again either way.
+        detail.requestLayout();
+        int over = used - detail.getHeight();
+        if (over <= 0) return;
+        int topicLines = showsTopic.getVisibility() == View.VISIBLE && showsTopic.getLayout() != null
+                ? showsTopic.getLineCount() : 0;
+        int bioLines = showsHostBio.getVisibility() == View.VISIBLE
+                && showsHostBox.getVisibility() == View.VISIBLE && showsHostBio.getLayout() != null
+                ? showsHostBio.getLineCount() : 0;
+        int topicH = Math.max(1, showsTopic.getLineHeight());
+        int bioH = Math.max(1, showsHostBio.getLineHeight());
+        // The show's own write-up matters more on this page than the host's
+        // bio: the bio gives way first (to two lines), then the write-up (to
+        // three), then whatever else it takes. OK shows both whole.
+        int cutBio = Math.min(Math.max(0, bioLines - 2), ceilDiv(over, bioH));
+        over -= cutBio * bioH;
+        int cutTopic = over > 0 ? Math.min(Math.max(0, topicLines - 3), ceilDiv(over, topicH)) : 0;
+        over -= cutTopic * topicH;
+        if (over > 0 && bioLines > 0) {
+            int more = Math.min(bioLines - cutBio, ceilDiv(over, bioH));
+            cutBio += more;
+            over -= more * bioH;
+        }
+        if (over > 0) cutTopic = Math.min(Math.max(0, topicLines - 1), cutTopic + ceilDiv(over, topicH));
+        if (topicLines > 0) showsTopic.setMaxLines(Math.max(1, topicLines - cutTopic));
+        if (bioLines > 0) {
+            int keep = bioLines - cutBio;
+            showsHostBio.setVisibility(keep > 0 ? View.VISIBLE : View.GONE);
+            if (keep > 0) showsHostBio.setMaxLines(keep);
+        }
+    }
+
+    private static int ceilDiv(int a, int b) {
+        return (a + b - 1) / b;
+    }
+
+    private boolean showReaderVisible() {
+        return showsReader != null;
+    }
+
+    /**
+     * The whole of a show's write-up and its host's bio, on a page of their
+     * own that the remote scrolls. BACK returns to the schedule, on the same
+     * show.
+     */
+    private void openShowReader(int index) {
+        if (showsData == null || index < 0 || index >= showsData.blocks.size()) return;
+        closeShowReader(false);
+        Schedule.Block b = showsData.blocks.get(index);
+        Schedule.Show s = b.show;
+
+        showsReader = new FrameLayout(this);
+        showsReader.setBackgroundColor(palette.bg);
+        showsReader.setClickable(true);
+        showsReaderScroll = new android.widget.ScrollView(this);
+        showsReaderScroll.setVerticalScrollBarEnabled(true);
+        showsReaderScroll.setFocusable(false);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(120), dp(36), dp(120), dp(40));
+        showsReaderScroll.addView(col);
+        showsReader.addView(showsReaderScroll, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        TextView kicker = showsText(12, palette.accentText, false);
+        kicker.setLetterSpacing(0.18f);
+        kicker.setText(showsKicker.getText());
+        if (showsKicker.getText().length() == 0 || index != showsPicked) {
+            kicker.setText(b.onAir
+                    ? "ON AIR NOW  ·  UNTIL " + blockTime(b.endMs, false)
+                    : blockTime(b.startMs, true) + "  –  " + blockTime(b.endMs, false));
+        }
+        col.addView(kicker);
+        TextView title = showsText(28, palette.ink, true);
+        title.setText(s.title());
+        title.setPadding(0, dp(8), 0, 0);
+        col.addView(title);
+        if (!s.subtitle().isEmpty()) {
+            TextView sub = showsText(16, palette.muted, false);
+            sub.setText(s.subtitle());
+            sub.setPadding(0, dp(4), 0, 0);
+            col.addView(sub);
+        }
+        if (!s.topic.isEmpty()) {
+            TextView topic = showsText(15, palette.ink, false);
+            topic.setText(s.topic);
+            topic.setLineSpacing(0, 1.4f);
+            topic.setPadding(0, dp(16), 0, 0);
+            col.addView(topic);
+        }
+        Schedule.Host h = s.host;
+        if (h != null && !h.name.isEmpty()) {
+            View rule = new View(this);
+            rule.setBackgroundColor(Colors.withAlpha(palette.ink, 35));
+            LinearLayout.LayoutParams ruleLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+            ruleLp.topMargin = dp(22);
+            ruleLp.bottomMargin = dp(16);
+            col.addView(rule, ruleLp);
+
+            LinearLayout who = new LinearLayout(this);
+            who.setOrientation(LinearLayout.HORIZONTAL);
+            who.setGravity(Gravity.CENTER_VERTICAL);
+            FrameLayout portrait = new FrameLayout(this);
+            GradientDrawable disc = new GradientDrawable();
+            disc.setShape(GradientDrawable.OVAL);
+            disc.setColor(Colors.blend(palette.bg, palette.accent, 0.28f));
+            portrait.setBackground(disc);
+            portrait.setOutlineProvider(new android.view.ViewOutlineProvider() {
+                @Override
+                public void getOutline(View v, android.graphics.Outline o) {
+                    o.setOval(0, 0, v.getWidth(), v.getHeight());
+                }
+            });
+            portrait.setClipToOutline(true);
+            TextView initial = showsText(30, palette.ink, true);
+            initial.setGravity(Gravity.CENTER);
+            initial.setText(h.name.substring(0, 1).toUpperCase(Locale.getDefault()));
+            portrait.addView(initial, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            android.widget.ImageView pic = new android.widget.ImageView(this);
+            pic.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+            if (h.avatarPath != null && showsBase != null) pic.setImageBitmap(avatarCache.get(showsBase + h.avatarPath));
+            portrait.addView(pic, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(dp(84), dp(84));
+            pLp.rightMargin = dp(20);
+            who.addView(portrait, pLp);
+            LinearLayout names = new LinearLayout(this);
+            names.setOrientation(LinearLayout.VERTICAL);
+            TextView label = showsText(11, palette.muted, false);
+            label.setLetterSpacing(0.18f);
+            label.setText(b.onAir ? "YOUR HOST" : "HOSTED BY");
+            names.addView(label);
+            TextView name = showsText(22, palette.ink, true);
+            name.setText(h.name);
+            name.setPadding(0, dp(4), 0, 0);
+            names.addView(name);
+            if (!h.tagline.isEmpty()) {
+                TextView tag = showsText(14, palette.muted, false);
+                tag.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.ITALIC));
+                tag.setText("“" + h.tagline + "”");
+                tag.setPadding(0, dp(4), 0, 0);
+                names.addView(tag);
+            }
+            who.addView(names, new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            col.addView(who);
+            if (!h.bio.isEmpty()) {
+                TextView bio = showsText(14, Colors.blend(palette.ink, palette.muted, 0.25f), false);
+                bio.setText(h.bio);
+                bio.setLineSpacing(0, 1.4f);
+                bio.setPadding(0, dp(14), 0, 0);
+                col.addView(bio);
+            }
+        }
+        TextView hint = showsText(10, palette.muted, false);
+        hint.setLetterSpacing(0.12f);
+        hint.setText("▲ ▼  SCROLL  ·  BACK  TO THE SCHEDULE");
+        hint.setPadding(0, dp(28), 0, 0);
+        col.addView(hint);
+
+        root.addView(showsReader, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (showsPanel != null) showsPanel.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        // The page holds focus itself, so up and down reach onKeyDown and
+        // scroll it, instead of hunting for something to move to.
+        showsReader.setFocusable(true);
+        showsReader.requestFocus();
+    }
+
+    private void closeShowReader(boolean refocus) {
+        if (showsReader == null) return;
+        root.removeView(showsReader);
+        showsReader = null;
+        showsReaderScroll = null;
+        if (showsPanel != null) showsPanel.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+        if (refocus && showsList != null && showsPicked < showsList.getChildCount()) {
+            showsList.getChildAt(showsPicked).requestFocus();
+        }
+    }
+
+    /** "11 PM", or "MON 6 AM" for a show on another day than today. */
+    private String blockTime(long ms, boolean withDay) {
+        java.util.Calendar now = java.util.Calendar.getInstance();
+        java.util.Calendar at = java.util.Calendar.getInstance();
+        at.setTimeInMillis(ms);
+        String time = android.text.format.DateFormat.is24HourFormat(this)
+                ? new java.text.SimpleDateFormat("HH:mm", Locale.getDefault()).format(at.getTime())
+                : new java.text.SimpleDateFormat(at.get(java.util.Calendar.MINUTE) == 0 ? "h a" : "h:mm a",
+                        Locale.getDefault()).format(at.getTime());
+        boolean otherDay = at.get(java.util.Calendar.DAY_OF_YEAR) != now.get(java.util.Calendar.DAY_OF_YEAR)
+                || at.get(java.util.Calendar.YEAR) != now.get(java.util.Calendar.YEAR);
+        if (withDay && otherDay) {
+            time = new java.text.SimpleDateFormat("EEE", Locale.getDefault()).format(at.getTime()) + " " + time;
+        }
+        return time.toUpperCase(Locale.getDefault());
+    }
+
+    private void showBlockDetail(int index) {
+        if (showsData == null || index < 0 || index >= showsData.blocks.size()) return;
+        Schedule.Block b = showsData.blocks.get(index);
+        Schedule.Show s = b.show;
+        showsKicker.setText(b.onAir
+                ? "ON AIR NOW  ·  UNTIL " + blockTime(b.endMs, false)
+                : blockTime(b.startMs, true) + "  –  " + blockTime(b.endMs, false));
+        showsTitle.setText(s.title());
+        showsSubtitle.setText(s.subtitle());
+        showsSubtitle.setVisibility(s.subtitle().isEmpty() ? View.GONE : View.VISIBLE);
+        showsTopic.setText(s.topic);
+        showsTopic.setVisibility(s.topic.isEmpty() ? View.GONE : View.VISIBLE);
+
+        final Schedule.Host h = s.host;
+        boolean hasHost = h != null && !h.name.isEmpty();
+        showsHostBox.setVisibility(hasHost ? View.VISIBLE : View.GONE);
+        fitShowText();
+        if (!hasHost) return;
+        showsHostLabel.setText(b.onAir ? "YOUR HOST" : "HOSTED BY");
+        showsHostName.setText(h.name);
+        showsHostTagline.setText(h.tagline.isEmpty() ? "" : "“" + h.tagline + "”");
+        showsHostTagline.setVisibility(h.tagline.isEmpty() ? View.GONE : View.VISIBLE);
+        showsHostBio.setText(h.bio);
+        showsHostBio.setVisibility(h.bio.isEmpty() ? View.GONE : View.VISIBLE);
+        fitShowText();
+        showsHostInitial.setText(h.name.substring(0, 1).toUpperCase(Locale.getDefault()));
+        showsHostAvatar.setImageBitmap(null);
+        if (h.avatarPath == null || showsBase == null) return;
+        final String key = showsBase + h.avatarPath;
+        if (avatarCache.containsKey(key)) {
+            showsHostAvatar.setImageBitmap(avatarCache.get(key));
+            return;
+        }
+        final String base = showsBase;
+        final int px = dp(68);
+        offThread(() -> {
+            // Subwave lists portraits as /persona-avatar/<id> but serves them
+            // under /api; the listed path is the fallback, for a station that
+            // serves it as written.
+            android.graphics.Bitmap bmp = null;
+            String[] tries = h.avatarPath.startsWith("api/")
+                    ? new String[]{h.avatarPath}
+                    : new String[]{"api/" + h.avatarPath, h.avatarPath};
+            for (String path : tries) {
+                HttpURLConnection c = null;
+                try {
+                    c = Http.open(base, path, 5000, store.savedAuth(base));
+                    if (c.getResponseCode() != 200) continue;
+                    String type = c.getContentType();
+                    if (type != null && !type.startsWith("image/")) continue;
+                    byte[] data;
+                    try (InputStream in = c.getInputStream()) {
+                        data = Http.readBytesCapped(in, Http.MAX_COVER_BYTES);
+                    }
+                    if (data != null) bmp = Http.decodeCover(data, px);
+                } catch (Exception ignored) {
+                } finally { Http.close(c); }
+                if (bmp != null) break;
+            }
+            final android.graphics.Bitmap out = bmp;
+            ui.post(() -> {
+                // Remembered even when missing, so a host with no portrait
+                // isn't asked for again on every pass down the list.
+                if (avatarCache.size() > 40) avatarCache.clear();
+                avatarCache.put(key, out);
+                if (!showsVisible() || showsHostName == null
+                        || !h.name.contentEquals(showsHostName.getText())) return;
+                showsHostAvatar.setImageBitmap(out);
+            });
+        });
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Settings                                                            */
+    /* ------------------------------------------------------------------ */
+
+    /** A button whose "chosen" look depends on a setting. */
+    private interface Chosen { boolean get(); }
+
+    private static final class SetButton {
+        final android.widget.Button b;
+        final GradientDrawable bg;
+        final Chosen chosen;
+        SetButton(android.widget.Button b, GradientDrawable bg, Chosen chosen) {
+            this.b = b;
+            this.bg = bg;
+            this.chosen = chosen;
+        }
+    }
+
+    private FrameLayout settingsPanel;
+    private final ArrayList<SetButton> settingButtons = new ArrayList<>();
+    private TextView sleepRowValue, updatesRowText;
+
+    private boolean settingsVisible() {
+        return settingsPanel != null && settingsPanel.getVisibility() == View.VISIBLE;
+    }
+
+    /**
+     * The settings page: everything the masthead used to carry as cryptic
+     * chips, plus the few choices that had no home at all. A full screen of
+     * Wave TV's own, over the station list — never over the station's player.
+     * Rebuilt each time it opens, so it always shows the colours and values
+     * of the moment.
+     */
+    private void showSettings(String focusRow) {
+        // Rebuilt while open (a theme change): keep the remote on the same button.
+        String keep = null;
+        if (settingsPanel != null) {
+            View f = settingsPanel.findFocus();
+            if (f instanceof android.widget.Button) keep = ((android.widget.Button) f).getText().toString();
+            root.removeView(settingsPanel);
+        }
+        settingButtons.clear();
+        settingsPanel = new FrameLayout(this);
+        settingsPanel.setBackgroundColor(palette.bg);
+        settingsPanel.setClickable(true);
+
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setPadding(dp(60), dp(30), dp(60), dp(22));
+        settingsPanel.addView(page, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.BOTTOM);
+        TextView word = new TextView(this);
+        word.setText("WAVE TV");
+        word.setTextColor(palette.ink);
+        word.setTextSize(29);
+        word.setLetterSpacing(0.06f);
+        word.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+        header.addView(word);
+        TextView slash = new TextView(this);
+        slash.setText("  /  SETTINGS");
+        slash.setTextColor(palette.muted);
+        slash.setTextSize(15);
+        slash.setLetterSpacing(0.16f);
+        slash.setTypeface(Typeface.MONOSPACE);
+        slash.setPadding(0, 0, 0, dp(5));
+        header.addView(slash);
+        LinearLayout.LayoutParams headerLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        headerLp.bottomMargin = dp(14);
+        page.addView(header, headerLp);
+
+        View rule = new View(this);
+        rule.setBackgroundColor(palette.accent);
+        page.addView(rule, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(2)));
+        View hair = new View(this);
+        hair.setBackgroundColor(Colors.withAlpha(palette.ink, 45));
+        LinearLayout.LayoutParams hairLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        hairLp.topMargin = dp(3);
+        page.addView(hair, hairLp);
+
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        scroll.setFillViewport(true);
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setPadding(0, dp(6), 0, dp(6));
+        scroll.addView(rows);
+        page.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        View first = null, wanted = null;
+
+        // Theme
+        LinearLayout r = settingRow(rows, "Theme",
+                "Match station takes on the colours of whatever is tuned.");
+        first = settingButton(r, "DARK", () -> THEME_DARK.equals(themeMode()),
+                () -> setThemeMode(THEME_DARK));
+        settingButton(r, "LIGHT", () -> THEME_LIGHT.equals(themeMode()),
+                () -> setThemeMode(THEME_LIGHT));
+        settingButton(r, "MATCH STATION", () -> THEME_STATION.equals(themeMode()),
+                () -> setThemeMode(THEME_STATION));
+
+        // What happens on launch
+        r = settingRow(rows, "When Wave TV opens",
+                "Your stations always show; should the last one start playing too?");
+        settingButton(r, "PLAY LAST STATION", this::autoplayOn,
+                () -> prefs().edit().putBoolean(KEY_AUTOPLAY, true).apply());
+        settingButton(r, "WAIT FOR ME", () -> !autoplayOn(),
+                () -> prefs().edit().putBoolean(KEY_AUTOPLAY, false).apply());
+
+        // Sleep timer
+        r = settingRow(rows, "Sleep timer",
+                "Stops the stream after a while, so the TV can go to sleep too.");
+        android.widget.Button sleepBtn = settingButton(r, sleepLabel(), null, this::showSleepDialog);
+        sleepRowValue = sleepBtn;
+
+        // Updates
+        if (updates.enabled()) {
+            r = settingRow(rows, "Updates", updatesLine());
+            updatesRowText = (TextView) ((LinearLayout) r.getChildAt(0)).getChildAt(1);
+            android.widget.Button check = settingButton(r,
+                    updates.pendingVersion() != null ? "INSTALL " + updates.pendingVersion()
+                            : "CHECK NOW", null,
+                    () -> {
+                        if (updates.pendingVersion() != null) updates.offerKnown();
+                        else updates.checkNow();
+                    });
+            if ("updates".equals(focusRow)) wanted = check;
+        } else {
+            r = settingRow(rows, "Updates", "Version " + appVersion().replaceFirst("^v", "")
+                    + "  ·  your app store keeps Wave TV up to date");
+        }
+
+        // About
+        r = settingRow(rows, "About", "A community player for Subwave stations. "
+                + "Wave TV collects nothing.");
+        settingButton(r, "PRIVACY  ›", null, this::showPrivacy);
+
+        // Footer legend
+        View footRule = new View(this);
+        footRule.setBackgroundColor(Colors.withAlpha(palette.ink, 45));
+        page.addView(footRule, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+        LinearLayout foot = new LinearLayout(this);
+        foot.setOrientation(LinearLayout.HORIZONTAL);
+        foot.setPadding(0, dp(9), 0, 0);
+        TextView legend = footLabel("▲ ▼ ROW  ·  ◀ ▶ CHOOSE  ·  OK SET", 0.08f);
+        legend.setTextColor(Colors.withAlpha(palette.muted, 150));
+        foot.addView(legend, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView home = footLabel("BACK HOME", 0.08f);
+        home.setTextColor(Colors.withAlpha(palette.muted, 150));
+        foot.addView(home);
+        page.addView(foot);
+
+        restyleSettingButtons();
+        root.addView(settingsPanel, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        // The list sits underneath, still drawn. Focus search is geometric and
+        // doesn't care what is covered, so without this the D-pad could walk
+        // off the settings page onto a station nobody can see.
+        stationsPanel.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        if (keep != null) {
+            for (SetButton sb : settingButtons) {
+                if (keep.contentEquals(sb.b.getText())) { wanted = sb.b; break; }
+            }
+        }
+        View target = wanted != null ? wanted : first;
+        if (target != null) target.requestFocus();
+    }
+
+    private void hideSettings() {
+        if (settingsPanel == null) return;
+        root.removeView(settingsPanel);
+        settingsPanel = null;
+        settingButtons.clear();
+        sleepRowValue = null;
+        updatesRowText = null;
+        stationsPanel.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+        settingsChip.requestFocus();
+    }
+
+    /** One setting: its name and a line of explanation, then its choices. */
+    private LinearLayout settingRow(LinearLayout parent, String title, String detail) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(11), 0, dp(11));
+
+        LinearLayout words = new LinearLayout(this);
+        words.setOrientation(LinearLayout.VERTICAL);
+        TextView t = new TextView(this);
+        t.setText(title);
+        t.setTextColor(palette.ink);
+        t.setTextSize(17);
+        t.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+        words.addView(t);
+        TextView d = new TextView(this);
+        d.setText(detail);
+        d.setTextColor(palette.muted);
+        d.setTextSize(12);
+        d.setTypeface(Typeface.MONOSPACE);
+        d.setPadding(0, dp(4), dp(24), 0);
+        words.addView(d);
+        row.addView(words, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        parent.addView(row, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        View sep = new View(this);
+        sep.setBackgroundColor(Colors.withAlpha(palette.ink, 28));
+        parent.addView(sep, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+        return row;
+    }
+
+    /**
+     * A choice on a settings row. With a `chosen` test it is one of a set and
+     * shows which is in force; without one it is a plain action.
+     */
+    private android.widget.Button settingButton(LinearLayout row, String label,
+                                                Chosen chosen, Runnable onPress) {
+        final android.widget.Button b = new android.widget.Button(this);
+        b.setText(label);
+        b.setAllCaps(true);
+        b.setTextSize(12);
+        b.setLetterSpacing(0.1f);
+        b.setTypeface(Typeface.MONOSPACE);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        b.setPadding(dp(16), dp(10), dp(16), dp(10));
+        b.setStateListAnimator(null);
+        final GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(4));
+        b.setBackground(bg);
+        final SetButton sb = new SetButton(b, bg, chosen);
+        settingButtons.add(sb);
+        b.setOnFocusChangeListener((v, has) -> styleSettingButton(sb));
+        b.setOnClickListener(v -> {
+            onPress.run();
+            restyleSettingButtons();
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = dp(8);
+        row.addView(b, lp);
+        return b;
+    }
+
+    private void styleSettingButton(SetButton sb) {
+        boolean on = sb.chosen != null && sb.chosen.get();
+        Sheet.styleButton(this, palette, sb.b, sb.bg, on ? Sheet.CURRENT : Sheet.PLAIN,
+                sb.b.hasFocus());
+        // The page's own background, not a sheet's surface, sits behind these.
+        if (!sb.b.hasFocus()) {
+            sb.bg.setColor(on ? Colors.blend(palette.bg, palette.ink, 0.2f)
+                    : Colors.blend(palette.bg, palette.ink, 0.07f));
+        }
+        sb.b.setTypeface(Typeface.create(Typeface.MONOSPACE, on ? Typeface.BOLD : Typeface.NORMAL));
+    }
+
+    private void restyleSettingButtons() {
+        for (SetButton sb : settingButtons) styleSettingButton(sb);
+        if (sleepRowValue != null) sleepRowValue.setText(sleepLabel());
+        if (updatesRowText != null) updatesRowText.setText(updatesLine());
+    }
+
+    /** A theme picked on the settings page. The page itself follows the fade. */
+    private void setThemeMode(String mode) {
+        prefs().edit().putString(KEY_THEME_MODE, mode).apply();
+        refreshThemeChip();
+        refreshPalette();
+    }
+
+    /** THEME on the home screen: one press moves to the next of the three. */
+    private void cycleTheme() {
+        String m = themeMode();
+        setThemeMode(THEME_DARK.equals(m) ? THEME_LIGHT
+                : THEME_LIGHT.equals(m) ? THEME_STATION : THEME_DARK);
+    }
+
+    private String themeChipLabel() {
+        String m = themeMode();
+        return "THEME · " + (THEME_DARK.equals(m) ? "DARK" : THEME_LIGHT.equals(m) ? "LIGHT" : "STATION");
+    }
+
+    private void iconChip(android.widget.Button b, ThemeGlyph mark, ChipLabel label) {
+        b.setCompoundDrawablesWithIntrinsicBounds(mark, null, null, null);
+        chipLabels.put(b, label);
+        b.setOnFocusChangeListener((v, has) -> {
+            labelChip(b);
+            styleChip(b, has);
+        });
+        labelChip(b);
+        styleChip(b, b.hasFocus());
+    }
+
+    /**
+     * An icon button is its mark alone; while the remote is on it, its name
+     * is written in the masthead's caption beside the row.
+     */
+    private void labelChip(android.widget.Button b) {
+        ChipLabel l = chipLabels.get(b);
+        if (l == null) return;
+        String words = l.text();
+        b.setText("");
+        b.setCompoundDrawablePadding(0);
+        b.setContentDescription(words);
+        if (headerCaption == null) return;
+        headerCaption.setTextColor(palette.accentText);
+        if (b.hasFocus()) headerCaption.setText(words);
+        else if (words.contentEquals(headerCaption.getText())) headerCaption.setText("");
+    }
+
+    private void refreshThemeChip() {
+        if (themeChip == null) return;
+        String m = themeMode();
+        labelChip(themeChip);
+        themeGlyph.set(THEME_DARK.equals(m) ? ThemeGlyph.MOON
+                : THEME_LIGHT.equals(m) ? ThemeGlyph.SUN : ThemeGlyph.STATION);
+        themeGlyph.tint(themeChip.getCurrentTextColor());
+    }
+
+    private String sleepChipLabel() {
+        return "SLEEP TIMER · " + sleepHours() + "H";
+    }
+
+    private boolean autoplayOn() {
+        return prefs().getBoolean(KEY_AUTOPLAY, true);
+    }
+
+    private String sleepLabel() {
+        int h = sleepHours();
+        return "AFTER " + h + (h == 1 ? " HOUR" : " HOURS") + "  ›";
+    }
+
+    private String updatesLine() {
+        String v = "Version " + appVersion().replaceFirst("^v", "");
+        long when = updates.lastChecked();
+        String checked = when <= 0 ? "not checked yet"
+                : "checked " + android.text.format.DateUtils.getRelativeTimeSpanString(
+                        when, System.currentTimeMillis(),
+                        android.text.format.DateUtils.MINUTE_IN_MILLIS).toString().toLowerCase(Locale.US);
+        String state = updates.pendingVersion() != null
+                ? "version " + updates.pendingVersion() + " is ready" : "up to date";
+        return v + "  ·  " + checked + "  ·  " + state;
+    }
+
+    private void showPrivacy() {
+        new Sheet(this, palette).kicker("ABOUT").title("Privacy")
+                .text("Wave TV collects nothing: no analytics, no accounts, no ads, "
+                        + "no crash reports.\n\n"
+                        + "Your stations, and any password you choose to remember, stay on "
+                        + "this TV. Wave TV talks only to the stations you add"
+                        + (updates.enabled()
+                                ? ", and to GitHub a few times a day to ask whether a newer "
+                                        + "version exists — nothing about you or your stations "
+                                        + "goes with that question."
+                                : ".")
+                        + "\n\nThe full policy is PRIVACY.md at github.com/" + Updates.REPO + ".")
+                .button("Close", Sheet.PRIMARY, null)
+                .width(640)
                 .show();
     }
 
@@ -2785,8 +4248,20 @@ public class MainActivity extends Activity {
          *                token arriving again is a transient re-focus and must
          *                leave an open keyboard alone.
          */
+        /**
+         * The page's audio element started or stopped (tvhelper.js listens
+         * for its play/pause/ended events). The worst a hostile page can do
+         * with this is light the on-air lamp or hold the screen on.
+         */
         @JavascriptInterface
-        public void editableFocused(final boolean focused, final int token) {
+        public void playback(final String key, final boolean playing) {
+            if (!bridgeKey.equals(key)) return; // not our helper: see bridgeKey
+            ui.post(() -> { if (web != null && currentUrl != null) applyPlayback(playing); });
+        }
+
+        @JavascriptInterface
+        public void editableFocused(final String key, final boolean focused, final int token) {
+            if (!bridgeKey.equals(key)) return;
             editableFocused = focused;
             ui.post(() -> {
                 if (!focused) {
@@ -2830,6 +4305,14 @@ public class MainActivity extends Activity {
     private void js(String code, android.webkit.ValueCallback<String> callback) {
         if (web == null) return;
         web.evaluateJavascript(code, callback);
+    }
+
+    private static String newBridgeKey() {
+        byte[] raw = new byte[16];
+        new java.security.SecureRandom().nextBytes(raw);
+        StringBuilder sb = new StringBuilder();
+        for (byte b : raw) sb.append(String.format(Locale.US, "%02x", b));
+        return sb.toString();
     }
 
     private static String jsString(String raw) {
@@ -2898,10 +4381,39 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onStop() {
+        super.onStop();
+        // Out of sight: the picker's now-playing poll and the palette sampler
+        // have nothing to draw on, and the palette one rescheduled itself
+        // forever. (Audio, if playing, carries on in the WebView.)
+        ui.removeCallbacks(nowPlayingPoll);
+        ui.removeCallbacks(palettePoll);
+        // ...but a stream left playing still feeds the system's now-playing card.
+        inBackground = true;
+        ui.removeCallbacks(sessionPoll);
+        if (audioLive) ui.post(sessionPoll);
+    }
+
+    @Override
+    protected void onRestart() {
+        super.onRestart();
+        inBackground = false;
+        if (pageLoaded && currentUrl != null) {
+            ui.removeCallbacks(palettePoll);
+            ui.post(palettePoll);
+        }
+        if (stationsVisible()) {
+            ui.removeCallbacks(nowPlayingPoll);
+            ui.post(nowPlayingPoll);
+        }
+    }
+
+    @Override
     protected void onPause() {
         super.onPause();
-        // Flush web storage now so a station unlock (kept in the page's own
-        // localStorage) survives the app being killed rather than backgrounded.
+        // Flush cookies now so a station's session survives the app being
+        // killed rather than backgrounded. (A station unlock lives in the
+        // page's localStorage, which the WebView persists on its own.)
         try {
             android.webkit.CookieManager.getInstance().flush();
         } catch (Exception ignored) {}
@@ -2915,6 +4427,8 @@ public class MainActivity extends Activity {
         // every ui.post from the network threads all outlive this method, and
         // several of them reach for a WebView that is about to stop existing.
         ui.removeCallbacksAndMessages(null);
+        if (updates != null) updates.onDestroy();
+        if (controls != null) controls.release();
         net.shutdownNow(); // in-flight polls have nothing left to report to
         cancelSleepTimer();
         if (onAirPulse != null) onAirPulse.cancel();
