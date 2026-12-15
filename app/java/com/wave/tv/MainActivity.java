@@ -1250,7 +1250,10 @@ public class MainActivity extends Activity {
         GradientDrawable ring = new GradientDrawable();
         ring.setColor(Color.TRANSPARENT);
         ring.setStroke(dp(3), palette.accent);
-        ring.setCornerRadius(dp(5));
+        // Two radii in the app, by size rather than by accident: small
+        // controls are dp(4), the large surfaces a viewer reads into - rows
+        // and fields - are dp(6). This ring was the only dp(5).
+        ring.setCornerRadius(dp(6));
         android.graphics.drawable.StateListDrawable sel =
                 new android.graphics.drawable.StateListDrawable();
         sel.addState(new int[]{android.R.attr.state_focused}, ring);
@@ -1294,7 +1297,10 @@ public class MainActivity extends Activity {
             firstRunField.setHintTextColor(Colors.withAlpha(palette.muted, 130));
             GradientDrawable fb = (GradientDrawable) firstRunField.getBackground();
             fb.setColor(Colors.blend(palette.bg, palette.ink, 0.06f));
-            fb.setStroke(dp(firstRunField.hasFocus() ? 2 : 1), firstRunField.hasFocus()
+            // 3dp focused, like every other control: this field was the one
+            // straggler at 2dp, which read as a weaker ring on the very screen
+            // a first-time viewer has to find the remote on.
+            fb.setStroke(dp(firstRunField.hasFocus() ? 3 : 1), firstRunField.hasFocus()
                     ? palette.accent : Colors.withAlpha(palette.ink, 90));
         }
         if (updateDot != null) updateDot.setColor(palette.accent);
