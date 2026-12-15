@@ -90,7 +90,7 @@ final class Sheet {
     }
 
     Sheet title(String s) {
-        TextView t = text(s, 24, p.ink, true);
+        TextView t = prose(s, 24, p.ink, true);
         t.setLineSpacing(0, 1.1f);
         add(t, 8);
         return this;
@@ -98,7 +98,7 @@ final class Sheet {
 
     /** A paragraph in the quiet colour. Long text scrolls rather than pushing the buttons off. */
     Sheet text(String s) {
-        TextView t = text(s, 14, p.muted, false);
+        TextView t = prose(s, 14, p.muted, false);
         t.setLineSpacing(dp(3), 1f);
         lastText = t;
         if (s.length() > 500) {
@@ -130,7 +130,7 @@ final class Sheet {
 
     Sheet bullets(List<String> items) {
         for (String s : items) {
-            TextView t = text("•  " + s, 15, p.ink, false);
+            TextView t = prose("•  " + s, 15, p.ink, false);
             t.setLineSpacing(dp(2), 1f);
             add(t, 8);
         }
@@ -367,6 +367,17 @@ final class Sheet {
         t.setTextSize(sp);
         t.setTextColor(color);
         t.setTypeface(Typeface.create(Typeface.MONOSPACE, bold ? Typeface.BOLD : Typeface.NORMAL));
+        return t;
+    }
+
+    /**
+     * The same, for a sheet's words rather than its chrome: the title, the
+     * paragraph under it and the bullets. The kicker, the footnote and the
+     * key hints keep monospace, where the letterspacing is the point.
+     */
+    private TextView prose(String s, float sp, int color, boolean bold) {
+        TextView t = text(s, sp, color, bold);
+        if (bold) Type.proseBold(t); else Type.prose(t);
         return t;
     }
 

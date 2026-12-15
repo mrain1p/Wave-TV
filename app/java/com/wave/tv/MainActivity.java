@@ -779,8 +779,8 @@ public class MainActivity extends Activity {
         nowPlayingText = new TextView(this);
         nowPlayingText.setText("nothing tuned yet");
         nowPlayingText.setTextColor(Colors.INK);
-        nowPlayingText.setTextSize(18);
-        nowPlayingText.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+        nowPlayingText.setTextSize(19);
+        Type.proseBold(nowPlayingText);
         nowPlayingText.setMaxLines(2);
         nowPlayingText.setEllipsize(android.text.TextUtils.TruncateAt.END);
         words.addView(nowPlayingText);
@@ -788,8 +788,8 @@ public class MainActivity extends Activity {
         npArtist = new TextView(this);
         npArtist.setText("pick a station to tune in");
         npArtist.setTextColor(Colors.MUTED);
-        npArtist.setTextSize(14);
-        npArtist.setTypeface(Typeface.MONOSPACE);
+        npArtist.setTextSize(15);
+        Type.prose(npArtist);
         npArtist.setMaxLines(2);
         npArtist.setEllipsize(android.text.TextUtils.TruncateAt.END);
         npArtist.setPadding(0, dp(6), 0, 0);
@@ -908,15 +908,15 @@ public class MainActivity extends Activity {
 
         firstRunTitle = new TextView(this);
         firstRunTitle.setText("Add your station");
-        firstRunTitle.setTextSize(26);
-        firstRunTitle.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+        firstRunTitle.setTextSize(28);
+        Type.proseBold(firstRunTitle);
         v.addView(firstRunTitle);
 
         firstRunBody = new TextView(this);
         firstRunBody.setText("Type the address you open your Subwave station at. "
                 + "Wave TV fills in the name for you.");
-        firstRunBody.setTextSize(13);
-        firstRunBody.setTypeface(Typeface.MONOSPACE);
+        firstRunBody.setTextSize(14);
+        Type.prose(firstRunBody);
         firstRunBody.setLineSpacing(dp(3), 1f);
         firstRunBody.setPadding(0, dp(10), 0, 0);
         v.addView(firstRunBody);
@@ -924,7 +924,7 @@ public class MainActivity extends Activity {
         firstRunCaption = new TextView(this);
         firstRunCaption.setText("STATION ADDRESS");
         firstRunCaption.setTextSize(11);
-        firstRunCaption.setTypeface(Typeface.MONOSPACE);
+        Type.data(firstRunCaption);
         firstRunCaption.setLetterSpacing(0.16f);
         firstRunCaption.setPadding(0, dp(20), 0, dp(8));
         v.addView(firstRunCaption);
@@ -955,8 +955,8 @@ public class MainActivity extends Activity {
         firstRunHint = new TextView(this);
         firstRunHint.setText("Press OK to open the keyboard. You can add more stations later "
                 + "with + ADD STATION.");
-        firstRunHint.setTextSize(11);
-        firstRunHint.setTypeface(Typeface.MONOSPACE);
+        firstRunHint.setTextSize(12);
+        Type.prose(firstRunHint);
         firstRunHint.setLineSpacing(dp(2), 1f);
         firstRunHint.setPadding(0, dp(12), 0, 0);
         v.addView(firstRunHint);
@@ -1938,7 +1938,7 @@ public class MainActivity extends Activity {
         remember.setText("Remember on this TV");
         remember.setTextColor(palette.muted);
         remember.setTextSize(13);
-        remember.setTypeface(Typeface.MONOSPACE);
+        Type.prose(remember);
         remember.setChecked(true);
         remember.setButtonTintList(android.content.res.ColorStateList.valueOf(palette.accent));
         GradientDrawable rememberBg = new GradientDrawable();
@@ -3214,6 +3214,20 @@ public class MainActivity extends Activity {
         return t;
     }
 
+    /**
+     * The same, for the words on a show page that are read rather than
+     * scanned: a show's title and subtitle, a host's name, tagline and bio.
+     * Times, kickers, side labels and key hints stay with showsText, where
+     * monospace is doing a job.
+     */
+    private TextView showsProse(float sp, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setTextSize(sp);
+        t.setTextColor(color);
+        if (bold) Type.proseBold(t); else Type.prose(t);
+        return t;
+    }
+
     private void buildShowsPage(String url) {
         if (showsPanel != null) root.removeView(showsPanel);
         showsPanel = new FrameLayout(this);
@@ -3283,22 +3297,22 @@ public class MainActivity extends Activity {
         showsKicker = showsText(11, palette.accentText, false);
         showsKicker.setLetterSpacing(0.18f);
         detail.addView(showsKicker);
-        showsTitle = showsText(24, palette.ink, true);
+        showsTitle = showsProse(24, palette.ink, true);
         showsTitle.setPadding(0, dp(6), 0, 0);
         showsTitle.setMaxLines(2);
         showsTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
         detail.addView(showsTitle);
-        showsSubtitle = showsText(14, palette.muted, false);
+        showsSubtitle = showsProse(14, palette.muted, false);
         showsSubtitle.setPadding(0, dp(3), 0, 0);
         showsSubtitle.setSingleLine(true);
         showsSubtitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
         detail.addView(showsSubtitle);
-        showsTopic = showsText(13, palette.ink, false);
+        showsTopic = showsProse(13, palette.ink, false);
         showsTopic.setPadding(0, dp(10), 0, 0);
         showsTopic.setLineSpacing(0, 1.3f);
         showsTopic.setEllipsize(android.text.TextUtils.TruncateAt.END);
         detail.addView(showsTopic);
-        showsNote = showsText(14, palette.muted, false);
+        showsNote = showsProse(14, palette.muted, false);
         showsNote.setPadding(0, dp(10), 0, 0);
         showsNote.setVisibility(View.GONE);
         detail.addView(showsNote);
@@ -3353,15 +3367,15 @@ public class MainActivity extends Activity {
         showsHostLabel.setLetterSpacing(0.18f);
         showsHostLabel.setText("YOUR HOST");
         hostWords.addView(showsHostLabel);
-        showsHostName = showsText(18, palette.ink, true);
+        showsHostName = showsProse(18, palette.ink, true);
         showsHostName.setPadding(0, dp(3), 0, 0);
         hostWords.addView(showsHostName);
-        showsHostTagline = showsText(12, palette.muted, false);
+        showsHostTagline = showsProse(12, palette.muted, false);
         showsHostTagline.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.ITALIC));
         showsHostTagline.setPadding(0, dp(3), 0, 0);
         hostWords.addView(showsHostTagline);
         // The bio runs the full width under the portrait, not beside it.
-        showsHostBio = showsText(12, Colors.blend(palette.ink, palette.muted, 0.35f), false);
+        showsHostBio = showsProse(12, Colors.blend(palette.ink, palette.muted, 0.35f), false);
         showsHostBio.setPadding(0, dp(9), 0, 0);
         showsHostBio.setLineSpacing(0, 1.3f);
         showsHostBio.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -3472,13 +3486,13 @@ public class MainActivity extends Activity {
 
         LinearLayout words = new LinearLayout(this);
         words.setOrientation(LinearLayout.VERTICAL);
-        final TextView name = showsText(13, palette.ink, true);
+        final TextView name = showsProse(13, palette.ink, true);
         name.setText(b.show.title());
         name.setSingleLine(true);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         words.addView(name);
         if (b.show.host != null && !b.show.host.name.isEmpty()) {
-            TextView with = showsText(11, palette.muted, false);
+            TextView with = showsProse(11, palette.muted, false);
             with.setText("with " + b.show.host.name);
             with.setSingleLine(true);
             with.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -3621,18 +3635,18 @@ public class MainActivity extends Activity {
                     : blockTime(b.startMs, true) + "  –  " + blockTime(b.endMs, false));
         }
         col.addView(kicker);
-        TextView title = showsText(28, palette.ink, true);
+        TextView title = showsProse(28, palette.ink, true);
         title.setText(s.title());
         title.setPadding(0, dp(8), 0, 0);
         col.addView(title);
         if (!s.subtitle().isEmpty()) {
-            TextView sub = showsText(16, palette.muted, false);
+            TextView sub = showsProse(16, palette.muted, false);
             sub.setText(s.subtitle());
             sub.setPadding(0, dp(4), 0, 0);
             col.addView(sub);
         }
         if (!s.topic.isEmpty()) {
-            TextView topic = showsText(15, palette.ink, false);
+            TextView topic = showsProse(15, palette.ink, false);
             topic.setText(s.topic);
             topic.setLineSpacing(0, 1.4f);
             topic.setPadding(0, dp(16), 0, 0);
@@ -3682,13 +3696,13 @@ public class MainActivity extends Activity {
             label.setLetterSpacing(0.18f);
             label.setText(b.onAir ? "YOUR HOST" : "HOSTED BY");
             names.addView(label);
-            TextView name = showsText(22, palette.ink, true);
+            TextView name = showsProse(22, palette.ink, true);
             name.setText(h.name);
             name.setPadding(0, dp(4), 0, 0);
             names.addView(name);
             if (!h.tagline.isEmpty()) {
-                TextView tag = showsText(14, palette.muted, false);
-                tag.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.ITALIC));
+                TextView tag = showsProse(14, palette.muted, false);
+                tag.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.ITALIC));
                 tag.setText("“" + h.tagline + "”");
                 tag.setPadding(0, dp(4), 0, 0);
                 names.addView(tag);
@@ -3697,7 +3711,7 @@ public class MainActivity extends Activity {
                     ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             col.addView(who);
             if (!h.bio.isEmpty()) {
-                TextView bio = showsText(14, Colors.blend(palette.ink, palette.muted, 0.25f), false);
+                TextView bio = showsProse(14, Colors.blend(palette.ink, palette.muted, 0.25f), false);
                 bio.setText(h.bio);
                 bio.setLineSpacing(0, 1.4f);
                 bio.setPadding(0, dp(14), 0, 0);
@@ -4018,14 +4032,14 @@ public class MainActivity extends Activity {
         TextView t = new TextView(this);
         t.setText(title);
         t.setTextColor(palette.ink);
-        t.setTextSize(17);
-        t.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+        t.setTextSize(18);
+        Type.proseBold(t);
         words.addView(t);
         TextView d = new TextView(this);
         d.setText(detail);
         d.setTextColor(palette.muted);
-        d.setTextSize(12);
-        d.setTypeface(Typeface.MONOSPACE);
+        d.setTextSize(13);
+        Type.prose(d);
         d.setPadding(0, dp(4), dp(24), 0);
         words.addView(d);
         row.addView(words, new LinearLayout.LayoutParams(0,
