@@ -29,3 +29,8 @@ docs/raw/
 # badly — the code and its comments are the record.
 picker-redesign-spec.md
 *-redesign-spec.md
+
+# Local agent brief (Claude Code / OpenCode). It is a working brief for this
+# checkout, not documentation, so it stays on the owner's machine like the
+# sister apps' briefs. Leading slash: only the root file.
+/CLAUDE.md
