@@ -125,10 +125,14 @@ Worth knowing while reviewing:
 
 ## Release notes ("What's new", max 500 chars)
 
-A redesigned station list with a Settings page, larger text, and pop-ups that
-match the app. Opens straight into your last station. The TV's own play/pause and voice controls now reach the stream.
-The sleep timer always starts, and the keyboard opens on Fire TV. BACK leaves
-the player reliably. Many smaller fixes.
+Sentences are now set in a proportional face, so descriptions, show notes and
+pop-ups read more easily from the sofa; addresses, times and labels keep the
+typewriter face. The address field on the first screen is outlined as clearly
+as every other control when the remote is on it.
+
+Before this: a redesigned station list with a Settings page, opening straight
+into your last station, and the TV's own play/pause and voice controls
+reaching the stream.
 
 ## Data safety questionnaire
 

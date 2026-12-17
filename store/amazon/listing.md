@@ -120,6 +120,14 @@ https://github.com/mrain1p/Wave-TV
 
 ## Release notes
 
+Wave TV 1.6.1
+
+- Text that reads as a sentence is now set in a proportional face, so
+  descriptions, show notes and pop-ups are easier to read across the room.
+- Addresses, times and labels stay in the typewriter face they always were.
+- The address field on the first screen is now outlined as clearly as every
+  other control when the remote is on it.
+
 Wave TV 1.6.0
 
 - A redesigned station list, with a Settings page for the theme, the sleep
